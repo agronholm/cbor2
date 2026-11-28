@@ -7,13 +7,20 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
 
 **UNRELEASED**
 
+- Fixed the decoder accepting a non-integer numerator or denominator in a rational number (tag 30)
+  (`#379 <https://github.com/agronholm/cbor2/pull/379>`_; PR by @amirulian)
 - Fixed canonical map encoding silently emitting duplicate serialized keys for distinct Python
   keys; :class:`CBOREncodeValueError` is now raised instead
   (`#365 <https://github.com/agronholm/cbor2/issues/365>`_; PR by @OnlineBunker)
 
+**6.3.0** (2026-11-13)
+
 - Added the ``--format=json`` CLI option to encode JSON files or standard input as binary CBOR
   (`#222 <https://github.com/agronholm/cbor2/issues/222>`_; PR by @Aschenbath)
 - Improved encoder performance significantly
+- Fixed a segmentation fault when encoding :class:`CBORTag` that are either self-referential or
+  deeply nested
+  (`GHSA-ffh5-vwcq-7ccw <https://github.com/agronholm/cbor2/security/advisories/GHSA-ffh5-vwcq-7ccw>`_)
 
 **6.2.1** (2026-11-07)
 
