@@ -128,7 +128,50 @@ categories are ordered as follows, with no separation between them:
 3. Uncategorized (but still user-visible) changes
 4. Fixes
 
+## Writing Tests
+
+Maintainers must review and maintain every line of test code you add, so overly broad or elaborate
+tests are a common reason for PRs being rejected. Test the public behavior your PR adds or changes,
+and nothing else.
+
+### General rules
+
+- Add tests next to the existing tests for the same feature (usually in the relevant test class),
+  and reuse existing fixtures and helpers instead of creating new ones.
+- Test through the public API. Do not mock or monkeypatch the internals unless the behavior cannot
+  be triggered otherwise.
+- Do not add helper classes, factories, or abstractions for use in a single test.
+- Do not re-test behavior of the standard library, third-party libraries or existing cbor2 features
+  that are already covered elsewhere.
+
+### Bug fixes
+
+- Write the **smallest test that fails without the fix and passes with it**. This is usually a
+  single test function, comparable in size to the fix itself.
+- Do not add tests for adjacent edge cases or unrelated existing behavior.
+- Before submitting, **revert your fix and confirm the new test fails**, then restore the fix.
+  Remove any test or assertion that still passes without the fix.
+- Example: `test_date` in `tests/test_tool.py` (https://github.com/agronholm/cbor2/pull/358).
+
+### New features
+
+- Write **one test per documented behavior**: each new parameter, each documented exception and
+  each documented guarantee (e.g. "safe to call from other threads") gets a test. Behavior that is
+  not documented does not need a test.
+- Do not test combinations of parameters unless their interaction is itself documented behavior.
+- Before submitting, check each test: if no plausible change to your implementation would make it
+  fail, remove it; if two tests would fail from the same change, merge or remove one.
+- Example: the `test_json_*` tests in `tests/test_tool.py`
+  (https://github.com/agronholm/cbor2/pull/364), where each test maps to one behavior documented
+  in `README.rst`.
+
 ## Pull Request Guidelines
+
+**Important:** Before making a pull request, check if anyone else has already made a PR that fixes
+the same issue or implements the same feature. If there is an existing PR that does what your PR
+would do, and your PR would not be substantially superior, then do not send it. Instead,
+collaborate with the original PR author to improve that one. Duplicate AI-generated PRs are
+grounds for a ban.
 
 Every pull request **must** follow the PR template in `.github/pull_request_template.md`. Do
 **not** erase or replace the template contents — PRs that do so will be closed without review.
