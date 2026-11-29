@@ -80,7 +80,7 @@ to :func:`dump`/:func:`dumps` call as the ``timezone`` argument.
 Decoded datetimes are always timezone aware.
 
 By default, datetimes are serialized in a manner that retains their timezone offsets. You can
-optimize the data stream size by passing ``datetime_as_timestamp=False`` to
+optimize the data stream size by passing ``datetime_as_timestamp=True`` to
 :func:`dump`/:func:`dumps`, but this causes the timezone offset
 information to be lost.
 
