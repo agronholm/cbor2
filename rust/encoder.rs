@@ -1,5 +1,5 @@
 use crate::types::{
-    CBOREncodeError, CBOREncodeValueError, CBORSimpleValue, CBORTag, UndefinedType,
+    CBOREncodeTypeError, CBOREncodeValueError, CBORSimpleValue, CBORTag, UndefinedType,
 };
 use crate::utils::PyImportable;
 use bigdecimal::BigDecimal;
@@ -655,7 +655,7 @@ impl CBOREncoder {
             if let Some(default) = default {
                 default.call1(py, (slf, obj)).map(|_| ())
             } else {
-                Err(CBOREncodeError::new_err(format!(
+                Err(CBOREncodeTypeError::new_err(format!(
                     "cannot encode type {obj_type}"
                 )))
             }
@@ -1081,7 +1081,7 @@ impl CBOREncoder {
                     let value = obj.call_method("replace", (), Some(&kwargs))?;
                     inner_encode_datetime(&value)
                 }
-                None => Err(CBOREncodeError::new_err(
+                None => Err(CBOREncodeValueError::new_err(
                     "naive datetime encountered and no default timezone has been set",
                 )),
             }
