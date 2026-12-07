@@ -7,6 +7,10 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
 
 **UNRELEASED**
 
+- Fixed the encoder panicking (``pyo3_runtime.PanicException``, which is not an ``Exception``)
+  when a dict or set being encoded was modified during encoding, by another thread or a
+  ``default`` hook
+  (`#382 <https://github.com/agronholm/cbor2/pull/382>`_; PR by @viftode4)
 - Fixed the decoder accepting a non-integer numerator or denominator in a rational number (tag 30)
   (`#379 <https://github.com/agronholm/cbor2/pull/379>`_; PR by @amirulian)
 

@@ -554,6 +554,15 @@ def test_default() -> None:
     assert serialized == expected
 
 
+def test_default_mutates_dict_being_encoded() -> None:
+    def default_encoder(encoder: CBOREncoder, value: Any) -> None:
+        data["c"] = 3
+        encoder.encode(2)
+
+    data: dict[str, Any] = {"a": 1, "b": object()}
+    assert loads(dumps(data, default=default_encoder)) == {"a": 1, "b": 2}
+
+
 def test_default_cyclic() -> None:
     class DummyType:
         def __init__(self, value: object = None):

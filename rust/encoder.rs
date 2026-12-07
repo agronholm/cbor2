@@ -881,29 +881,36 @@ impl CBOREncoder {
         Self::encode_container(slf, obj, || {
             let py = slf.py();
             let indefinite_containers = slf.borrow().indefinite_containers;
+            let dict_items = match obj.cast::<PyDict>() {
+                // Fast path for plain dicts: take one snapshot of the items. Iterating the live
+                // dict panics if it changes size (e.g. from a default hook or another thread),
+                // and the length written below must match the number of items encoded.
+                Ok(dict) if !slf.borrow().canonical => Some(dict.items()),
+                _ => None,
+            };
             slf.borrow_mut().encode_length(
                 py,
                 5,
                 if !indefinite_containers {
-                    Some(obj.len()? as u64)
+                    Some(match &dict_items {
+                        Some(items) => items.len(),
+                        None => obj.len()?,
+                    } as u64)
                 } else {
                     None
                 },
             )?;
 
-            if !slf.borrow().canonical {
-                if let Ok(dict) = obj.cast::<PyDict>() {
-                    // Fast path for plain dicts: iterate the dict natively without
-                    // materializing .items()
-                    for (key, value) in dict.iter() {
-                        Self::encode_value(slf, &key)?;
-                        Self::encode_value(slf, &value)?;
-                    }
-                    if indefinite_containers {
-                        Self::encode_break(slf)?
-                    }
-                    return Ok(());
+            if let Some(items) = dict_items {
+                for item in items.iter() {
+                    let (key, value): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item.extract()?;
+                    Self::encode_value(slf, &key)?;
+                    Self::encode_value(slf, &value)?;
                 }
+                if indefinite_containers {
+                    Self::encode_break(slf)?
+                }
+                return Ok(());
             }
 
             let mut iterator = obj.call_method0("items")?.try_iter()?;
@@ -1016,7 +1023,8 @@ impl CBOREncoder {
             let list = SORTED_FUNC.get(py)?.call((obj,), Some(&kwargs))?;
             Self::encode_semantic(slf, 258, list.as_any())
         } else {
-            let tuple = PyTuple::new(slf.py(), obj)?;
+            let items = obj.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+            let tuple = PyTuple::new(slf.py(), items)?;
             Self::encode_semantic(slf, 258, tuple.as_any())
         }
     }
@@ -1030,7 +1038,8 @@ impl CBOREncoder {
             let list = SORTED_FUNC.get(py)?.call((obj,), Some(&kwargs))?;
             Self::encode_semantic(slf, 258, list.as_any())
         } else {
-            let tuple = PyTuple::new(slf.py(), obj)?;
+            let items = obj.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+            let tuple = PyTuple::new(slf.py(), items)?;
             Self::encode_semantic(slf, 258, tuple.as_any())
         }
     }
