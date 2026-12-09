@@ -28,6 +28,7 @@ from hypothesis import given
 from cbor2 import (
     CBOREncodeError,
     CBOREncoder,
+    CBOREncodeTypeError,
     CBOREncodeValueError,
     CBORSimpleValue,
     CBORTag,
@@ -350,7 +351,7 @@ def test_date_as_datetime() -> None:
 def test_naive_datetime() -> None:
     """Test that naive datetimes are gracefully rejected when no timezone has been set."""
     with pytest.raises(
-        CBOREncodeError,
+        CBOREncodeValueError,
         match=r"naive datetime encountered and no default timezone has been set",
     ):
         dumps(datetime(2013, 3, 21))
@@ -536,7 +537,7 @@ def test_not_cyclic_same_object(value_sharing: bool, expected: str) -> None:
 
 
 def test_unsupported_type() -> None:
-    with pytest.raises(CBOREncodeError, match=r"cannot encode type <class 'function'>"):
+    with pytest.raises(CBOREncodeTypeError, match=r"cannot encode type <class 'function'>"):
         dumps(lambda: None)
 
 

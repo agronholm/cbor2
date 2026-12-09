@@ -9,6 +9,10 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
 
 - Fixed the decoder accepting a non-integer numerator or denominator in a rational number (tag 30)
   (`#379 <https://github.com/agronholm/cbor2/pull/379>`_; PR by @amirulian)
+- Fixed the encoder raising the base :exc:`CBOREncodeError` instead of
+  :exc:`CBOREncodeTypeError` for an unsupported type, and instead of :exc:`CBOREncodeValueError`
+  for a naive datetime when no default timezone has been set
+  (`#381 <https://github.com/agronholm/cbor2/pull/381>`_; PR by @dylanpulver)
 
 **6.3.0** (2026-11-13)
 
