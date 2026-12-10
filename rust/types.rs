@@ -83,6 +83,8 @@ pub static IPV6ADDRESS_TYPE: PyImportable = PyImportable::new("ipaddress", "IPv6
 pub static IPV6INTERFACE_TYPE: PyImportable = PyImportable::new("ipaddress", "IPv6Interface");
 pub static IPV6NETWORK_TYPE: PyImportable = PyImportable::new("ipaddress", "IPv6Network");
 pub static UUID_TYPE: PyImportable = PyImportable::new("uuid", "UUID");
+#[cfg(not(Py_3_15))]
+static DEEPCOPY_FUNC: PyImportable = PyImportable::new("copy", "deepcopy");
 
 create_exception!(
     cbor2,
@@ -334,6 +336,24 @@ impl FrozenDict {
     ) -> PyResult<(Bound<'py, PyType>, (Bound<'py, PyDict>,))> {
         let py = slf.py();
         Ok((slf.get_type(), (slf.borrow().dict.bind(py).copy()?,)))
+    }
+
+    fn __deepcopy__<'py>(
+        slf: &Bound<'py, Self>,
+        memo: &Bound<'py, PyDict>,
+    ) -> PyResult<Bound<'py, Self>> {
+        let py = slf.py();
+        let deepcopy = DEEPCOPY_FUNC.get(py)?;
+        let dict = PyDict::new(py);
+        let copy = Bound::new(py, Self::from_dict(dict.clone()))?;
+        // Register the copy before copying the contents, so that references back to this object
+        // (through a reference cycle) resolve to the copy
+        memo.set_item(slf.as_ptr() as usize, &copy)?;
+        let source = slf.borrow().dict.clone_ref(py);
+        for (key, value) in source.bind(py).iter() {
+            dict.set_item(deepcopy.call1((key, memo))?, deepcopy.call1((value, memo))?)?;
+        }
+        Ok(copy)
     }
 
     fn keys<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {

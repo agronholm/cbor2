@@ -1,3 +1,4 @@
+import copy
 import pickle
 import platform
 import sys
@@ -214,4 +215,13 @@ class TestFrozendict:
 
     def test_pickle(self) -> None:
         obj = frozendict[int, int]({1: 2})
-        assert pickle.loads(pickle.dumps(obj)) == obj
+        restored = pickle.loads(pickle.dumps(obj))
+        assert type(restored) is frozendict
+        assert restored == obj
+
+    def test_deepcopy_cyclic(self) -> None:
+        items: list[object] = []
+        obj = frozendict[str, list[object]](k=items)
+        items.append(obj)
+        copied = copy.deepcopy(obj)
+        assert copied["k"][0] is copied
