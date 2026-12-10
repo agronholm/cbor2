@@ -9,6 +9,9 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
 
 - Fixed the decoder accepting a non-integer numerator or denominator in a rational number (tag 30)
   (`#379 <https://github.com/agronholm/cbor2/pull/379>`_; PR by @amirulian)
+- Fixed the encoder emitting an empty set or frozenset as a reference to an unrelated empty tuple
+  when value sharing is enabled, producing output that could not be decoded
+  (`#383 <https://github.com/agronholm/cbor2/pull/383>`_; PR by @marco8154)
 
 **6.3.0** (2026-11-13)
 
