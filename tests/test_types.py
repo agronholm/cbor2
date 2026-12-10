@@ -1,3 +1,4 @@
+import pickle
 import platform
 import sys
 
@@ -210,3 +211,7 @@ class TestFrozendict:
 
     def test_repr(self) -> None:
         assert repr(frozendict({1: 2})) == "frozendict({1: 2})"
+
+    def test_pickle(self) -> None:
+        obj = frozendict[int, int]({1: 2})
+        assert pickle.loads(pickle.dumps(obj)) == obj

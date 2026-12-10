@@ -329,6 +329,13 @@ impl FrozenDict {
         Ok(Self { dict, hash: None })
     }
 
+    fn __reduce__<'py>(
+        slf: &Bound<'py, Self>,
+    ) -> PyResult<(Bound<'py, PyType>, (Bound<'py, PyDict>,))> {
+        let py = slf.py();
+        Ok((slf.get_type(), (slf.borrow().dict.bind(py).copy()?,)))
+    }
+
     fn keys<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         self.dict.bind(py).call_method0("keys")
     }
