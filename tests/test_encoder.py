@@ -535,6 +535,11 @@ def test_not_cyclic_same_object(value_sharing: bool, expected: str) -> None:
     assert dumps(b, value_sharing=value_sharing) == unhexlify(expected)
 
 
+def test_value_sharing_empty_set_after_empty_tuple() -> None:
+    """Test that an empty set is not encoded as a reference to an unrelated empty tuple."""
+    assert dumps([(), set()], value_sharing=True) == unhexlify("d81c82d81c80d90102d81c80")
+
+
 def test_unsupported_type() -> None:
     with pytest.raises(CBOREncodeError, match=r"cannot encode type <class 'function'>"):
         dumps(lambda: None)
