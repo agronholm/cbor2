@@ -14,10 +14,36 @@ use pyo3::types::{
 };
 use pyo3::{IntoPyObjectExt, Py, PyAny, intern, pyclass};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::{swap, take};
 
 type EncoderFn = fn(&Bound<CBOREncoder>, &Bound<PyAny>) -> PyResult<()>;
 type EncoderLookupVec = Vec<(Py<PyType>, EncoderFn)>;
+
+/// A fast hasher for object addresses.
+///
+/// The default hasher (SipHash) is slow for this purpose, and its resistance to hash flooding
+/// is not needed as memory addresses cannot be chosen by an attacker.
+#[derive(Default)]
+struct AddressHasher(u64);
+
+impl Hasher for AddressHasher {
+    fn finish(&self) -> u64 {
+        // Addresses are aligned, so the low bits of the product would always be zero without the
+        // rotation
+        self.0.rotate_left(26)
+    }
+
+    fn write(&mut self, _bytes: &[u8]) {
+        unreachable!("AddressHasher only supports usize keys")
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.0 = (value as u64).wrapping_mul(0xf135_7aea_2e62_a9c5);
+    }
+}
+
+type AddressMap<V> = HashMap<usize, V, BuildHasherDefault<AddressHasher>>;
 
 static DATETIME_COMBINE_FUNC: PyImportable = PyImportable::new("datetime", "datetime.combine");
 static TZINFO_TYPE: PyImportable = PyImportable::new("datetime", "tzinfo");
@@ -130,7 +156,7 @@ pub struct CBOREncoder {
     encoders: Option<Py<PyMapping>>,
     write_method: Option<Py<PyAny>>,
     pub buffer: Vec<u8>,
-    shared_containers: HashMap<usize, (Py<PyAny>, Option<usize>)>,
+    shared_containers: AddressMap<(Py<PyAny>, Option<usize>)>,
     string_references: HashMap<String, usize>,
     bytes_references: HashMap<Vec<u8>, usize>,
     encode_depth: usize,
@@ -170,7 +196,7 @@ impl CBOREncoder {
             encoders: encoders.map(|e| e.clone().unbind()),
             write_method: None,
             buffer: Vec::new(),
-            shared_containers: HashMap::new(),
+            shared_containers: AddressMap::default(),
             string_references: HashMap::new(),
             bytes_references: HashMap::new(),
             encode_depth: 0,
