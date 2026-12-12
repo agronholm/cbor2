@@ -12,12 +12,21 @@ jobs:
   binary-wheels:
     strategy:
       matrix:
-        os:
-          - ubuntu-latest
-          - ubuntu-24.04-arm
-          - windows-latest
-          - windows-11-arm
-          - macos-latest
+        include:
+          - os: ubuntu-latest
+            archs: auto
+          - os: ubuntu-latest
+            archs: ppc64le
+          - os: ubuntu-latest
+            archs: s390x
+          - os: ubuntu-24.04-arm
+            archs: auto
+          - os: windows-latest
+            archs: auto
+          - os: windows-11-arm
+            archs: auto
+          - os: macos-latest
+            archs: auto
     runs-on: ${{ matrix.os }}
     environment: release
     steps:
@@ -27,10 +36,15 @@ jobs:
       if: runner.os == 'Windows'
       with:
         toolchain: stable
+    - name: Set up QEMU
+      if: matrix.archs != 'auto'
+      uses: docker/setup-qemu-action@v4
     - name: Build wheels
       uses: pypa/cibuildwheel@v4.2
       env:
-        CIBW_ARCHS: "auto"
+        CIBW_ARCHS: ${{ matrix.archs }}
+        # There is no prebuilt Rust toolchain for s390x-unknown-linux-musl
+        CIBW_SKIP: "*-musllinux_s390x"
         CIBW_TEST_GROUPS: "test"
         CIBW_TEST_COMMAND: "pytest {project}/tests"
         # Install Rust in cibuildwheel environments
@@ -40,7 +54,7 @@ jobs:
         CIBW_ENVIRONMENT_MACOS: "PATH=$HOME/.cargo/bin:$PATH"
     - uses: actions/upload-artifact@v7
       with:
-        name: wheels-${{ matrix.os }}
+        name: wheels-${{ matrix.os }}-${{ matrix.archs }}
         path: wheelhouse/*.whl
 
   pyodide-wheels:
