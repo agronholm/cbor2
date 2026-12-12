@@ -4,7 +4,7 @@ import sys
 from binascii import unhexlify
 from collections import OrderedDict
 from collections.abc import Set
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from email.mime.text import MIMEText
 from fractions import Fraction
@@ -260,13 +260,13 @@ def test_simple_val_as_key() -> None:
     "value, as_timestamp, expected",
     [
         pytest.param(
-            datetime(2013, 3, 21, 20, 4, 0, tzinfo=timezone.utc),
+            datetime(2013, 3, 21, 20, 4, 0, tzinfo=UTC),
             False,
             "c074323031332d30332d32315432303a30343a30305a",
             id="datetime/utc",
         ),
         pytest.param(
-            datetime(2013, 3, 21, 20, 4, 0, 380841, tzinfo=timezone.utc),
+            datetime(2013, 3, 21, 20, 4, 0, 380841, tzinfo=UTC),
             False,
             "c0781b323031332d30332d32315432303a30343a30302e3338303834315a",
             id="datetime+micro/utc",
@@ -284,13 +284,13 @@ def test_simple_val_as_key() -> None:
             id="naive",
         ),
         pytest.param(
-            datetime(2013, 3, 21, 20, 4, 0, tzinfo=timezone.utc),
+            datetime(2013, 3, 21, 20, 4, 0, tzinfo=UTC),
             True,
             "c11a514b67b0",
             id="timestamp/utc",
         ),
         pytest.param(
-            datetime(2013, 3, 21, 20, 4, 0, 123456, tzinfo=timezone.utc),
+            datetime(2013, 3, 21, 20, 4, 0, 123456, tzinfo=UTC),
             True,
             "c1fb41d452d9ec07e6b4",
             id="timestamp+micro/utc",
@@ -302,13 +302,13 @@ def test_simple_val_as_key() -> None:
             id="timestamp/eet",
         ),
         pytest.param(
-            datetime(1969, 12, 31, 0, 0, 0, tzinfo=timezone.utc),
+            datetime(1969, 12, 31, 0, 0, 0, tzinfo=UTC),
             True,
             "c13a0001517f",
             id="timestamp/pre-epoch",
         ),
         pytest.param(
-            datetime(2200, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
+            datetime(2200, 1, 1, 0, 0, 0, tzinfo=UTC),
             True,
             "c11b00000001b09e1900",
             id="timestamp/post-2106",
@@ -316,9 +316,7 @@ def test_simple_val_as_key() -> None:
     ],
 )
 def test_datetime(value: datetime, as_timestamp: bool, expected: str) -> None:
-    assert dumps(value, datetime_as_timestamp=as_timestamp, timezone=timezone.utc) == unhexlify(
-        expected
-    )
+    assert dumps(value, datetime_as_timestamp=as_timestamp, timezone=UTC) == unhexlify(expected)
 
 
 @pytest.mark.parametrize(
@@ -344,7 +342,7 @@ def test_date(value: date, as_timestamp: bool, expected: str) -> None:
 
 def test_date_as_datetime() -> None:
     expected = unhexlify("c074323031332d30332d32315430303a30303a30305a")
-    assert dumps(date(2013, 3, 21), timezone=timezone.utc, date_as_datetime=True) == expected
+    assert dumps(date(2013, 3, 21), timezone=UTC, date_as_datetime=True) == expected
 
 
 def test_naive_datetime() -> None:
@@ -808,7 +806,7 @@ def test_encode_stringrefs_dict() -> None:
 
 
 def test_encode_stringrefs_datetime() -> None:
-    value = [datetime(2026, 1, 19, tzinfo=timezone.utc), "abc", "abc"]
+    value = [datetime(2026, 1, 19, tzinfo=UTC), "abc", "abc"]
     expected = unhexlify("D9010083C074323032362D30312D31395430303A30303A30305A63616263D81901")
     assert dumps(value, string_referencing=True) == expected
 

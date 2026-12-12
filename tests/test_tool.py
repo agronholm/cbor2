@@ -2,7 +2,7 @@ import binascii
 import json
 import subprocess
 import sys
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
 
@@ -149,7 +149,7 @@ def test_date() -> None:
 
 
 def test_datetime() -> None:
-    value = datetime(2026, 10, 18, 12, 30, tzinfo=timezone.utc)
+    value = datetime(2026, 10, 18, 12, 30, tzinfo=UTC)
     assert json.dumps(value, cls=cbor2.tool.DefaultEncoder) == '"2026-10-18T12:30:00+00:00"'
 
 

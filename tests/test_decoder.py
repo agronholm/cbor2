@@ -8,7 +8,7 @@ import sys
 from binascii import unhexlify
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from email.message import Message
 from fractions import Fraction
@@ -809,12 +809,12 @@ def test_date_epoch_out_of_range() -> None:
     [
         pytest.param(
             "c074323031332d30332d32315432303a30343a30305a",
-            datetime(2013, 3, 21, 20, 4, 0, tzinfo=timezone.utc),
+            datetime(2013, 3, 21, 20, 4, 0, tzinfo=UTC),
             id="datetime/utc",
         ),
         pytest.param(
             "c0781b323031332d30332d32315432303a30343a30302e3338303834315a",
-            datetime(2013, 3, 21, 20, 4, 0, 380841, tzinfo=timezone.utc),
+            datetime(2013, 3, 21, 20, 4, 0, 380841, tzinfo=UTC),
             id="datetime+micro/utc",
         ),
         pytest.param(
@@ -824,7 +824,7 @@ def test_date_epoch_out_of_range() -> None:
         ),
         pytest.param(
             "c11a514b67b0",
-            datetime(2013, 3, 21, 20, 4, 0, tzinfo=timezone.utc),
+            datetime(2013, 3, 21, 20, 4, 0, tzinfo=UTC),
             id="timestamp/utc",
         ),
         pytest.param(
@@ -844,31 +844,31 @@ def test_datetime(payload: str, expected: datetime) -> None:
     [
         (
             b"\xc0\x78\x162018-08-02T07:00:59.1Z",
-            datetime(2018, 8, 2, 7, 0, 59, 100000, tzinfo=timezone.utc),
+            datetime(2018, 8, 2, 7, 0, 59, 100000, tzinfo=UTC),
         ),
         (
             b"\xc0\x78\x172018-08-02T07:00:59.01Z",
-            datetime(2018, 8, 2, 7, 0, 59, 10000, tzinfo=timezone.utc),
+            datetime(2018, 8, 2, 7, 0, 59, 10000, tzinfo=UTC),
         ),
         (
             b"\xc0\x78\x182018-08-02T07:00:59.001Z",
-            datetime(2018, 8, 2, 7, 0, 59, 1000, tzinfo=timezone.utc),
+            datetime(2018, 8, 2, 7, 0, 59, 1000, tzinfo=UTC),
         ),
         (
             b"\xc0\x78\x192018-08-02T07:00:59.0001Z",
-            datetime(2018, 8, 2, 7, 0, 59, 100, tzinfo=timezone.utc),
+            datetime(2018, 8, 2, 7, 0, 59, 100, tzinfo=UTC),
         ),
         (
             b"\xc0\x78\x1a2018-08-02T07:00:59.00001Z",
-            datetime(2018, 8, 2, 7, 0, 59, 10, tzinfo=timezone.utc),
+            datetime(2018, 8, 2, 7, 0, 59, 10, tzinfo=UTC),
         ),
         (
             b"\xc0\x78\x1b2018-08-02T07:00:59.000001Z",
-            datetime(2018, 8, 2, 7, 0, 59, 1, tzinfo=timezone.utc),
+            datetime(2018, 8, 2, 7, 0, 59, 1, tzinfo=UTC),
         ),
         (
             b"\xc0\x78\x1c2018-08-02T07:00:59.0000001Z",
-            datetime(2018, 8, 2, 7, 0, 59, 0, tzinfo=timezone.utc),
+            datetime(2018, 8, 2, 7, 0, 59, 0, tzinfo=UTC),
         ),
     ],
 )
@@ -878,18 +878,9 @@ def test_datetime_secfrac(payload: bytes, expected: datetime) -> None:
 
 def test_datetime_secfrac_overflow() -> None:
     decoded = loads(b"\xc0\x78\x2c2018-08-02T07:00:59.100500999999999999+00:00")
-    assert decoded == datetime(2018, 8, 2, 7, 0, 59, 100500, tzinfo=timezone.utc)
+    assert decoded == datetime(2018, 8, 2, 7, 0, 59, 100500, tzinfo=UTC)
     decoded = loads(b"\xc0\x78\x2c2018-08-02T07:00:59.999999999999999999+00:00")
-    assert decoded == datetime(2018, 8, 2, 7, 0, 59, 999999, tzinfo=timezone.utc)
-
-
-def test_datetime_secfrac_non_ascii_digits() -> None:
-    # Only ASCII digits make up the fractional seconds; a multi-byte character that
-    # char::is_numeric() accepts used to put the microsecond truncation on a byte index inside
-    # that character on Python 3.10
-    with pytest.raises(CBORDecodeError):
-        # Fractional seconds part contains Roman numerals
-        loads(b"\xc0\x78\x1c2020-01-01T00:00:00.1\xe2\x85\xa8\xe2\x85\xa8Z")
+    assert decoded == datetime(2018, 8, 2, 7, 0, 59, 999999, tzinfo=UTC)
 
 
 def test_datetime_invalid_string() -> None:

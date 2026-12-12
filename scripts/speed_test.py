@@ -22,7 +22,7 @@ import re
 import sys
 import timeit
 from collections import OrderedDict, namedtuple
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from fractions import Fraction
 from math import ceil, log2
@@ -30,8 +30,6 @@ from math import ceil, log2
 import cbor
 
 import cbor2
-
-UTC = timezone.utc
 
 TEST_VALUES = [
     # label,            kwargs, value

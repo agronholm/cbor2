@@ -1096,7 +1096,7 @@ impl CBORDecoder {
         // Semantic tag 0
         let py = value.py();
         let value_type = value.get_type();
-        let mut datetime_str: Bound<'py, PyString> = value.cast_into().map_err(|e| {
+        let datetime_str: Bound<'py, PyString> = value.cast_into().map_err(|e| {
             create_exc_from(
                 py,
                 CBORDecodeError::new_err(format!(
@@ -1106,33 +1106,6 @@ impl CBORDecoder {
                 Some(PyErr::from(e)),
             )
         })?;
-
-        // Python 3.10 has impaired parsing of the ISO format:
-        // * It doesn't handle the standard "Z" suffix
-        // * It doesn't handle the fractional seconds part having fewer than 6 digits
-        if py.version_info() <= (3, 10) {
-            // Convert Z to +00:00
-            let mut temp_str = datetime_str.to_string().replacen("Z", "+00:00", 1);
-
-            // Pad any microseconds part with zeros. Only ASCII digits may make up the fractional
-            // seconds; char::is_numeric() also matches multi-byte Unicode numerics, which would
-            // let the truncation below cut the part at a byte index inside a character.
-            if let Some((first, second)) = temp_str.split_once('.')
-                && let Some(index) = second.find(|c: char| !c.is_ascii_digit())
-            {
-                let (mut micros, tz_part) = second.split_at(index);
-                // Cut off excess zeroes from the start of the microseconds part
-                if micros.len() >= 6 {
-                    micros = &micros[..6];
-                }
-
-                // Reconstitute the datetime string, right-padding the microseconds part
-                // with zeroes
-                temp_str = format!("{first}.{micros:0<6}{tz_part}");
-            }
-
-            datetime_str = temp_str.into_pyobject(py)?;
-        }
 
         let parsed = DATETIME_FROMISOFORMAT.get(py)?.call1((&datetime_str,))?;
         if parsed.getattr(intern!(py, "tzinfo"))?.is_none() {
