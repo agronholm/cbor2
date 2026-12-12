@@ -361,6 +361,26 @@ impl CBORDecoder {
         }
     }
 
+    /// Read the given number of bytes and pass them to the given function.
+    ///
+    /// Unlike ``read()``, this avoids copying the bytes when they're already in the buffer.
+    fn read_with<T>(
+        &mut self,
+        py: Python<'_>,
+        amount: usize,
+        f: impl FnOnce(&[u8]) -> T,
+    ) -> PyResult<T> {
+        if amount > 0 && self.available_bytes >= amount {
+            let start = self.read_position;
+            self.available_bytes -= amount;
+            self.read_position += amount;
+            let buffer = self.buffer.as_ref().unwrap().bind(py).as_bytes();
+            Ok(f(&buffer[start..start + amount]))
+        } else {
+            Ok(f(&self.read(py, amount)?))
+        }
+    }
+
     fn read_major_and_subtype(&mut self, py: Python<'_>) -> PyResult<(u8, u8)> {
         let initial_byte = self.read_exact::<1>(py)?[0];
         let major_type = initial_byte >> 5;
@@ -475,8 +495,8 @@ impl CBORDecoder {
                 Ok(Value(bytes.into_any()))
             }
             Some(length) if length <= 65536 => {
-                let bytes = self.read(py, length)?;
-                Ok(StringValue(PyBytes::new(py, &bytes).into_any(), length))
+                let bytes = self.read_with(py, length, |bytes| PyBytes::new(py, bytes))?;
+                Ok(StringValue(bytes.into_any(), length))
             }
             Some(length) => {
                 // Incrementally read the bytestring, in chunks of 65536 bytes. The claimed
@@ -544,15 +564,18 @@ impl CBORDecoder {
                     }
                 }
             }
+            Some(length) if length <= 65536 && self.str_errors.is_none() => {
+                let decoded_string =
+                    self.read_with(py, length, |bytes| PyString::from_bytes(py, bytes))??;
+                Ok(StringValue(decoded_string.into_any(), length))
+            }
             Some(length) if length <= 65536 => {
                 let bytes = self.read(py, length)?;
-                let decoded_string: Bound<'_, PyAny> = match self.str_errors.as_ref() {
-                    None => PyString::from_bytes(py, bytes.as_slice())?.into_any(),
-                    Some(str_errors) => bytes.into_bound_py_any(py)?.call_method1(
-                        intern!(py, "decode"),
-                        (intern!(py, "utf-8"), str_errors.bind(py)),
-                    )?,
-                };
+                let str_errors = self.str_errors.as_ref().unwrap();
+                let decoded_string = bytes.into_bound_py_any(py)?.call_method1(
+                    intern!(py, "decode"),
+                    (intern!(py, "utf-8"), str_errors.bind(py)),
+                )?;
                 Ok(StringValue(decoded_string, length))
             }
             Some(length) => {
