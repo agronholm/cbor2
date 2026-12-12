@@ -776,6 +776,10 @@ impl CBOREncoder {
             this.write_byte(py, b'\xf6')
         } else if obj.is_exact_instance_of::<UndefinedType>() {
             this.write_byte(py, b'\xf7')
+        } else if obj.is_exact_instance_of::<PyList>() || obj.is_exact_instance_of::<PyTuple>() {
+            // Handled before the mapping check, as that falls back to a slow isinstance() check
+            // against collections.abc.Mapping for anything other than dicts
+            Self::encode_array_internal(slf, this, obj.cast::<PySequence>()?)
         } else if let Ok(map) = obj.cast::<PyMapping>() {
             Self::encode_map_internal(slf, this, map)
         } else if let Ok(sequence) = obj.cast::<PySequence>() {
