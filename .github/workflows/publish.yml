@@ -50,7 +50,7 @@ jobs:
         # There are no prebuilt Rust toolchains for s390x-unknown-linux-musl and
         # armv7-unknown-linux-musleabihf
         CIBW_SKIP: "*-musllinux_s390x *-musllinux_armv7l"
-        CIBW_TEST_GROUPS: "test"
+        CIBW_TEST_GROUPS: "test-wheels"
         CIBW_TEST_COMMAND: "pytest {project}/tests"
         # Install Rust in cibuildwheel environments (the minimal profile leaves out the
         # documentation and tools that are slow to install, especially under emulation)

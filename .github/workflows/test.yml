@@ -102,7 +102,7 @@ jobs:
         CIBW_PLATFORM: pyodide
         # Pyodide 0.29 (Python 3.13) requires a nightly Rust toolchain
         CIBW_SKIP: "cp313-*"
-        CIBW_TEST_GROUPS: "test"
+        CIBW_TEST_GROUPS: "test-wheels"
         CIBW_TEST_COMMAND: "python -m pytest {project}/tests"
 
   coveralls:
