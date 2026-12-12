@@ -23,7 +23,7 @@ use pyo3::types::{
 use pyo3::{IntoPyObjectExt, Py, PyAny, PyErrArguments, intern, pyclass};
 use std::fmt::{Display, Formatter};
 use std::io::Write;
-use std::mem::take;
+use std::mem::replace;
 
 const IMMUTABLE_ATTR: &str = "_cbor2_immutable";
 const NAME_ATTR: &str = "_cbor2_name";
@@ -51,8 +51,6 @@ enum DecoderResult<'a> {
         DisplayName<'a>,
         // True only for an indefinite-length array or map, the sole frames a break stop code may
         // terminate. Every other frame rejects the break marker if it arrives as a data item.
-        bool,
-        // True for maps, whose keys are decoded using the key cache
         bool,
     ),
     ContinueFrame(bool),
@@ -86,16 +84,210 @@ type DecoderCallback<'py> =
 
 struct StackFrame<'py> {
     immutable: bool,
-    decoder_callback: Option<Box<DecoderCallback<'py>>>,
+    kind: FrameKind<'py>,
     shareable_index: Option<usize>,
     typename: DisplayName<'py>,
-    contains_string_namespace: bool,
     accepts_break: bool,
     // Depth of the deepest value delivered to this frame so far
     max_child_depth: usize,
-    is_map: bool,
-    // True when this is a map and the next item to be decoded is a key
-    expects_map_key: bool,
+}
+
+enum FrameKind<'py> {
+    Array(ArrayFrame<'py>),
+    Map(MapFrame<'py>),
+    // Semantic tags and sets, which receive a single value
+    Callback(Box<DecoderCallback<'py>>),
+    StringNamespace,
+    Shareable,
+}
+
+enum ContainerStart<'py> {
+    // An empty container, which needs no frame
+    Empty(Bound<'py, PyAny>),
+    // The kind of the frame, the container to register for shared references, and whether the
+    // container has an indefinite length
+    Frame(FrameKind<'py>, Option<Bound<'py, PyAny>>, bool),
+}
+
+/// The result of adding an item to an array or a map.
+///
+/// The error is boxed to keep this small enough to be returned in registers, as moving larger
+/// results around turned out to be surprisingly slow in the decoder's main loop.
+type AddItemResult<'py> = Result<AddedItem<'py>, Box<PyErr>>;
+
+enum AddedItem<'py> {
+    // More items are expected; the flag tells whether the next one must be immutable
+    Continue(bool),
+    Complete(Bound<'py, PyAny>),
+}
+
+struct ArrayFrame<'py> {
+    items: ArrayItems<'py>,
+    // None for an indefinite-length array
+    length: Option<usize>,
+}
+
+enum ArrayItems<'py> {
+    List(Bound<'py, PyList>),
+    Tuple(Vec<Bound<'py, PyAny>>),
+}
+
+impl<'py> ArrayFrame<'py> {
+    fn add_item(
+        &mut self,
+        py: Python<'py>,
+        item: Bound<'py, PyAny>,
+        break_marker: &Bound<'py, PyAny>,
+    ) -> AddItemResult<'py> {
+        if self.length.is_none() && item.is(break_marker) {
+            return Ok(AddedItem::Complete(self.finish(py)?));
+        }
+
+        let count = match &mut self.items {
+            ArrayItems::List(list) => {
+                list.append(item)?;
+                list.len()
+            }
+            ArrayItems::Tuple(items) => {
+                items.push(item);
+                items.len()
+            }
+        };
+        if self.length == Some(count) {
+            Ok(AddedItem::Complete(self.finish(py)?))
+        } else {
+            Ok(AddedItem::Continue(false))
+        }
+    }
+
+    fn finish(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        match replace(&mut self.items, ArrayItems::Tuple(Vec::new())) {
+            ArrayItems::List(list) => Ok(list.into_any()),
+            ArrayItems::Tuple(items) => Ok(PyTuple::new(py, items)?.into_any()),
+        }
+    }
+}
+
+struct MapFrame<'py> {
+    items: MapItems<'py>,
+    // None for an indefinite-length map
+    length: Option<usize>,
+    count: usize,
+    // The key of the next value, if one has been decoded
+    key: Option<Bound<'py, PyAny>>,
+}
+
+enum MapItems<'py> {
+    Dict(Bound<'py, PyDict>),
+    Frozen {
+        items: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
+        // Only used if duplicate keys are not allowed
+        seen_keys: Option<Bound<'py, PySet>>,
+    },
+}
+
+impl<'py> MapFrame<'py> {
+    /// Add a key or a value to the map.
+    ///
+    /// Keys are always immutable, so the next item is required to be immutable after a value.
+    fn add_item(
+        &mut self,
+        py: Python<'py>,
+        item: Bound<'py, PyAny>,
+        break_marker: &Bound<'py, PyAny>,
+        decoder: &CBORDecoder,
+    ) -> AddItemResult<'py> {
+        if self.length.is_none() && item.is(break_marker) {
+            if self.key.is_some() {
+                return Err(Box::new(CBORDecodeError::new_err(
+                    "missing value for key in indefinite-length map",
+                )));
+            }
+            return Ok(AddedItem::Complete(self.finish(py, decoder)?));
+        }
+
+        let Some(key) = self.key.take() else {
+            if decoder.strict_hashable_types {
+                check_hashable_type(&item, "map key")?;
+            }
+            self.key = Some(item);
+            return Ok(AddedItem::Continue(false));
+        };
+
+        match &mut self.items {
+            MapItems::Dict(dict) => {
+                if !decoder.allow_duplicate_keys && dict.contains(&key)? {
+                    return Err(Box::new(duplicate_key_error(&key)));
+                }
+                dict.set_item(key, item)?;
+            }
+            MapItems::Frozen { items, seen_keys } => {
+                if let Some(seen_keys) = seen_keys {
+                    if seen_keys.contains(&key)? {
+                        return Err(Box::new(duplicate_key_error(&key)));
+                    }
+                    seen_keys.add(&key)?;
+                }
+                items.push((key, item));
+            }
+        }
+        self.count += 1;
+        if self.length == Some(self.count) {
+            Ok(AddedItem::Complete(self.finish(py, decoder)?))
+        } else {
+            Ok(AddedItem::Continue(true))
+        }
+    }
+
+    fn finish(&mut self, py: Python<'py>, decoder: &CBORDecoder) -> PyResult<Bound<'py, PyAny>> {
+        let (map, immutable) = match replace(
+            &mut self.items,
+            MapItems::Frozen {
+                items: Vec::new(),
+                seen_keys: None,
+            },
+        ) {
+            MapItems::Dict(dict) => (dict.into_any(), false),
+            MapItems::Frozen { items, .. } => (create_frozen_dict(py, items)?, true),
+        };
+        maybe_call_object_hook(py, map, decoder.object_hook.as_ref(), immutable)
+    }
+}
+
+fn duplicate_key_error(key: &Bound<'_, PyAny>) -> PyErr {
+    match key.repr() {
+        Ok(repr) => CBORDecodeError::new_err(format!("Duplicate map key: {repr}")),
+        Err(e) => e,
+    }
+}
+
+#[cfg(Py_3_15)]
+fn create_frozen_dict<'py>(
+    py: Python<'py>,
+    items: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
+) -> PyResult<Bound<'py, PyAny>> {
+    PyFrozenDict::new(py, items).map(|dict| dict.into_any())
+}
+
+#[cfg(not(Py_3_15))]
+fn create_frozen_dict<'py>(
+    py: Python<'py>,
+    items: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
+) -> PyResult<Bound<'py, PyAny>> {
+    FrozenDict::from_items(py, items).map(|dict| dict.into_any())
+}
+
+fn maybe_call_object_hook<'py>(
+    py: Python<'py>,
+    map: Bound<'py, PyAny>,
+    object_hook: Option<&Py<PyAny>>,
+    immutable: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    if let Some(object_hook) = object_hook {
+        object_hook.bind(py).call1((map, immutable))
+    } else {
+        Ok(map)
+    }
 }
 
 /// Cache of decoded text strings used as map keys, as the same keys tend to be repeated in many
@@ -416,6 +608,7 @@ impl CBORDecoder {
     /// Read the given number of bytes and pass them to the given function.
     ///
     /// Unlike ``read()``, this avoids copying the bytes when they're already in the buffer.
+    #[inline(always)]
     fn read_with<T>(
         &mut self,
         py: Python<'_>,
@@ -680,321 +873,86 @@ impl CBORDecoder {
         }
     }
 
-    fn decode_array<'py>(
+    fn begin_array<'py>(
         &mut self,
         py: Python<'py>,
         subtype: u8,
         immutable: bool,
-    ) -> PyResult<DecoderResult<'py>> {
+    ) -> PyResult<ContainerStart<'py>> {
         // Major tag 4
-        let optional_length = self.decode_length_as_usize(py, subtype)?;
-        if immutable {
-            let mut items: Vec<Bound<'py, PyAny>> = Vec::new();
-            let callback: Box<DecoderCallback<'py>> = if let Some(length) = optional_length {
-                if length == 0 {
-                    return Ok(Value(PyTuple::empty(py).into_any()));
-                }
-
-                Box::new(move |item: Bound<'py, PyAny>, _immutable: bool| {
-                    items.push(item);
-                    if items.len() == length {
-                        Ok(CompleteFrame(
-                            PyTuple::new(py, take(&mut items))?.into_any(),
-                        ))
-                    } else {
-                        Ok(ContinueFrame(false))
-                    }
-                })
+        let length = self.decode_length_as_usize(py, subtype)?;
+        if length == Some(0) {
+            return Ok(ContainerStart::Empty(if immutable {
+                PyTuple::empty(py).into_any()
             } else {
-                let break_marker = BREAK_MARKER.get(py).unwrap().bind(py);
-                Box::new(move |item: Bound<'py, PyAny>, _immutable: bool| {
-                    if item.is(break_marker) {
-                        Ok(CompleteFrame(
-                            PyTuple::new(py, take(&mut items))?.into_any(),
-                        ))
-                    } else {
-                        items.push(item);
-                        Ok(ContinueFrame(false))
-                    }
-                })
-            };
-            Ok(BeginFrame(
-                callback,
-                false,
-                None,
-                DisplayName::String("array"),
-                optional_length.is_none(),
-                false,
-            ))
+                PyList::empty(py).into_any()
+            }));
+        }
+
+        let (items, container) = if immutable {
+            (ArrayItems::Tuple(Vec::new()), None)
         } else {
             let list = PyList::empty(py);
             let container = list.clone().into_any();
-            // Taken out of the option when the list is complete
-            let mut list = Some(list);
-            let callback: Box<DecoderCallback<'py>> = if let Some(length) = optional_length {
-                if length == 0 {
-                    return Ok(Value(PyList::empty(py).into_any()));
-                }
-
-                Box::new(move |item, _immutable: bool| {
-                    let current_list = list.as_ref().unwrap();
-                    current_list.append(item)?;
-                    if current_list.len() == length {
-                        Ok(CompleteFrame(list.take().unwrap().into_any()))
-                    } else {
-                        Ok(ContinueFrame(false))
-                    }
-                })
-            } else {
-                let break_marker = BREAK_MARKER.get(py).unwrap().bind(py);
-                Box::new(move |item: Bound<'py, PyAny>, _immutable: bool| {
-                    if item.is(break_marker) {
-                        Ok(CompleteFrame(list.take().unwrap().into_any()))
-                    } else {
-                        list.as_ref().unwrap().append(item)?;
-                        Ok(ContinueFrame(false))
-                    }
-                })
-            };
-            Ok(BeginFrame(
-                callback,
-                false,
-                Some(container),
-                DisplayName::String("array"),
-                optional_length.is_none(),
-                false,
-            ))
-        }
+            (ArrayItems::List(list), Some(container))
+        };
+        Ok(ContainerStart::Frame(
+            FrameKind::Array(ArrayFrame { items, length }),
+            container,
+            length.is_none(),
+        ))
     }
 
-    fn decode_map<'py>(
+    fn begin_map<'py>(
         &mut self,
         py: Python<'py>,
         subtype: u8,
         immutable: bool,
-    ) -> PyResult<DecoderResult<'py>> {
+    ) -> PyResult<ContainerStart<'py>> {
         // Major tag 5
-
-        #[cfg(Py_3_15)]
-        fn create_frozen_dict<'py>(
-            py: Python<'py>,
-            items: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
-        ) -> PyResult<Bound<'py, PyAny>> {
-            PyFrozenDict::new(py, items).map(|dict| dict.into_any())
-        }
-        #[cfg(not(Py_3_15))]
-        fn create_frozen_dict<'py>(
-            py: Python<'py>,
-            items: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
-        ) -> PyResult<Bound<'py, PyAny>> {
-            FrozenDict::from_items(py, items).map(|dict| dict.into_any())
-        }
-
-        #[inline]
-        fn maybe_call_object_hook<'py>(
-            py: Python<'py>,
-            dict: Bound<'py, PyAny>,
-            object_hook: Option<&Py<PyAny>>,
-            immutable: bool,
-        ) -> PyResult<Bound<'py, PyAny>> {
-            if let Some(object_hook) = object_hook {
-                object_hook.bind(py).call1((dict, immutable))
-            } else {
-                Ok(dict)
-            }
-        }
-
-        let object_hook = self.object_hook.as_ref().map(|hook| hook.clone_ref(py));
-        let allow_duplicate_keys = self.allow_duplicate_keys;
-        let strict_hashable_types = self.strict_hashable_types;
-        let length_or_none = self.decode_length_as_usize(py, subtype)?;
-
-        // Return immediately if this is an empty dict
-        if let Some(length) = length_or_none
-            && length == 0
-        {
-            let container: Bound<'py, PyAny> = if immutable {
+        let length = self.decode_length_as_usize(py, subtype)?;
+        if length == Some(0) {
+            let map = if immutable {
                 create_frozen_dict(py, Vec::new())?
             } else {
                 PyDict::new(py).into_any()
             };
-            let transformed =
-                maybe_call_object_hook(py, container, object_hook.as_ref(), immutable)?;
-            return Ok(Value(transformed));
-        };
+            return Ok(ContainerStart::Empty(maybe_call_object_hook(
+                py,
+                map,
+                self.object_hook.as_ref(),
+                immutable,
+            )?));
+        }
 
-        let mut key: Option<Bound<'py, PyAny>> = None;
-        if immutable {
-            let seen_keys: Option<Bound<'py, PySet>> = if allow_duplicate_keys {
+        let (items, container) = if immutable {
+            let seen_keys = if self.allow_duplicate_keys {
                 None
             } else {
                 Some(PySet::empty(py)?)
             };
-            let check_duplicate = move |key: &Bound<'py, PyAny>| -> PyResult<()> {
-                let seen = seen_keys.as_ref().unwrap();
-                if seen.contains(key)? {
-                    let repr = key.repr()?;
-                    return Err(CBORDecodeError::new_err(format!(
-                        "Duplicate map key: {}",
-                        repr.to_str()?
-                    )));
-                }
-                seen.add(key.clone())
-            };
-
-            let mut items: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)> = Vec::new();
-            let callback: Box<DecoderCallback<'py>> = if let Some(length) = length_or_none {
-                Box::new(move |item: Bound<'py, PyAny>, _immutable: bool| {
-                    if let Some(key) = key.take() {
-                        if !allow_duplicate_keys {
-                            check_duplicate(&key)?;
-                        }
-                        items.push((key, item));
-                        if items.len() == length {
-                            let transformed = maybe_call_object_hook(
-                                py,
-                                create_frozen_dict(py, take(&mut items))?,
-                                object_hook.as_ref(),
-                                immutable,
-                            )?;
-                            return Ok(CompleteFrame(transformed));
-                        }
-                        Ok(ContinueFrame(true))
-                    } else {
-                        if strict_hashable_types {
-                            check_hashable_type(&item, "map key")?;
-                        }
-                        key = Some(item);
-                        Ok(ContinueFrame(false))
-                    }
-                })
-            } else {
-                let break_marker = BREAK_MARKER.get(py).unwrap().bind(py);
-                Box::new(move |item: Bound<'py, PyAny>, _immutable: bool| {
-                    if item.is(break_marker) {
-                        if key.is_some() {
-                            return Err(CBORDecodeError::new_err(
-                                "missing value for key in indefinite-length map",
-                            ));
-                        }
-                        let container = create_frozen_dict(py, take(&mut items))?;
-                        let transformed = maybe_call_object_hook(
-                            py,
-                            container.into_any(),
-                            object_hook.as_ref(),
-                            immutable,
-                        )?;
-                        Ok(CompleteFrame(transformed))
-                    } else if let Some(key) = key.take() {
-                        if !allow_duplicate_keys {
-                            check_duplicate(&key)?;
-                        }
-                        items.push((key, item));
-                        Ok(ContinueFrame(true))
-                    } else {
-                        if strict_hashable_types {
-                            check_hashable_type(&item, "map key")?;
-                        }
-                        key = Some(item);
-                        Ok(ContinueFrame(false))
-                    }
-                })
-            };
-            Ok(BeginFrame(
-                callback,
-                true,
+            (
+                MapItems::Frozen {
+                    items: Vec::new(),
+                    seen_keys,
+                },
                 None,
-                DisplayName::String("map"),
-                length_or_none.is_none(),
-                true,
-            ))
+            )
         } else {
-            fn check_duplicate(key: &Bound<PyAny>, dict: &Bound<PyDict>) -> PyResult<()> {
-                if dict.contains(key)? {
-                    let repr = key.repr()?;
-                    return Err(CBORDecodeError::new_err(format!(
-                        "Duplicate map key: {}",
-                        repr.to_str()?
-                    )));
-                }
-                Ok(())
-            }
-
             let dict = PyDict::new(py);
             let container = dict.clone().into_any();
-            // Taken out of the option when the dict is complete
-            let mut dict = Some(dict);
-            let callback: Box<DecoderCallback<'py>> = if let Some(length) = length_or_none {
-                let mut count = 0usize;
-                Box::new(move |item: Bound<'py, PyAny>, _immutable: bool| {
-                    if let Some(key) = key.take() {
-                        let current_dict = dict.as_ref().unwrap();
-                        if !allow_duplicate_keys {
-                            check_duplicate(&key, current_dict)?;
-                        }
-                        current_dict.set_item(&key, item)?;
-                        count += 1;
-                        if count == length {
-                            let dict = dict.take().unwrap();
-                            let transformed = maybe_call_object_hook(
-                                py,
-                                dict.into_any(),
-                                object_hook.as_ref(),
-                                immutable,
-                            )?;
-                            return Ok(CompleteFrame(transformed));
-                        }
-                        Ok(ContinueFrame(true))
-                    } else {
-                        if strict_hashable_types {
-                            check_hashable_type(&item, "map key")?;
-                        }
-                        key = Some(item);
-                        Ok(ContinueFrame(false))
-                    }
-                })
-            } else {
-                let break_marker = BREAK_MARKER.get(py).unwrap().bind(py);
-                Box::new(move |item: Bound<'py, PyAny>, _immutable: bool| {
-                    if item.is(break_marker) {
-                        if key.is_some() {
-                            return Err(CBORDecodeError::new_err(
-                                "missing value for key in indefinite-length map",
-                            ));
-                        }
-                        let dict = dict.take().unwrap();
-                        let transformed = maybe_call_object_hook(
-                            py,
-                            dict.into_any(),
-                            object_hook.as_ref(),
-                            immutable,
-                        )?;
-                        Ok(CompleteFrame(transformed))
-                    } else if let Some(key) = key.take() {
-                        let current_dict = dict.as_ref().unwrap();
-                        if !allow_duplicate_keys {
-                            check_duplicate(&key, current_dict)?;
-                        }
-                        current_dict.set_item(&key, item)?;
-                        Ok(ContinueFrame(true))
-                    } else {
-                        if strict_hashable_types {
-                            check_hashable_type(&item, "map key")?;
-                        }
-                        key = Some(item);
-                        Ok(ContinueFrame(false))
-                    }
-                })
-            };
-            Ok(BeginFrame(
-                callback,
-                true,
-                Some(container),
-                DisplayName::String("map"),
-                length_or_none.is_none(),
-                true,
-            ))
-        }
+            (MapItems::Dict(dict), Some(container))
+        };
+        Ok(ContainerStart::Frame(
+            FrameKind::Map(MapFrame {
+                items,
+                length,
+                count: 0,
+                key: None,
+            }),
+            container,
+            length.is_none(),
+        ))
     }
 
     fn decode_semantic<'py>(
@@ -1045,7 +1003,6 @@ impl CBORDecoder {
                                 DisplayName::PythonName(name.clone())
                             },
                             false,
-                            false,
                         ))
                     } else {
                         let callback =
@@ -1057,7 +1014,6 @@ impl CBORDecoder {
                             immutable,
                             None,
                             DisplayName::SemanticTag(tagnum),
-                            false,
                             false,
                         ))
                     };
@@ -1123,7 +1079,6 @@ impl CBORDecoder {
                     Some(container),
                     DisplayName::SemanticTag(tagnum),
                     false,
-                    false,
                 ));
             }
         };
@@ -1132,7 +1087,6 @@ impl CBORDecoder {
             true,
             None,
             DisplayName::String(typename),
-            false,
             false,
         ))
     }
@@ -1565,7 +1519,6 @@ impl CBORDecoder {
             container,
             DisplayName::String("set"),
             false,
-            false,
         ))
     }
 }
@@ -1764,6 +1717,7 @@ impl CBORDecoder {
     pub fn decode<'py>(&mut self, py: Python<'py>, immutable: bool) -> PyResult<Bound<'py, PyAny>> {
         let mut frames: Vec<StackFrame> = Vec::new();
 
+        #[inline(always)]
         fn add_frame<'a>(
             frames: &mut Vec<StackFrame<'a>>,
             max_depth: usize,
@@ -1777,6 +1731,47 @@ impl CBORDecoder {
 
             frames.push(frame);
             Ok(())
+        }
+
+        /// Push a new frame for a container or a semantic tag.
+        ///
+        /// If the frame on top of the stack is a shareable marker, the container replaces it and
+        /// is registered right away so cyclic references can resolve to it.
+        #[inline(always)]
+        fn begin_frame<'a>(
+            frames: &mut Vec<StackFrame<'a>>,
+            shareables: &mut [Option<(Bound<'a, PyAny>, usize)>],
+            max_depth: usize,
+            immutable: bool,
+            kind: FrameKind<'a>,
+            container: Option<Bound<'a, PyAny>>,
+            typename: DisplayName<'a>,
+            accepts_break: bool,
+        ) -> PyResult<()> {
+            let mut shareable_index = None;
+            if let Some(frame) = frames.last_mut()
+                && matches!(frame.kind, FrameKind::Shareable)
+                && let Some(container) = container
+                && let Some(index) = frame.shareable_index
+            {
+                frames.pop();
+                // The depth is not known until the container is complete, but any
+                // reference to it before that can only create a cycle back to it
+                shareables[index] = Some((container, 0));
+                shareable_index = Some(index);
+            }
+            add_frame(
+                frames,
+                max_depth,
+                StackFrame {
+                    immutable,
+                    kind,
+                    shareable_index,
+                    typename,
+                    accepts_break,
+                    max_child_depth: 0,
+                },
+            )
         }
 
         fn wrap_exception(py: Python<'_>, err: PyErr, typename: &DisplayName) -> PyErr {
@@ -1797,6 +1792,20 @@ impl CBORDecoder {
             }
         }
 
+        fn finalize_error(py: Python<'_>, err: PyErr) -> PyErr {
+            // If an Exception was raised, wrap it in a CBORDecodeError
+            // If a ValueError was raised, wrap it in a CBORDecodeError
+            if err.is_instance_of::<CBORDecodeError>(py) {
+                err
+            } else if err.is_instance_of::<PyValueError>(py)
+                || err.is_instance_of::<PyException>(py)
+            {
+                create_exc_from(py, CBORDecodeError::new_err(err.to_string()), Some(err))
+            } else {
+                err
+            }
+        }
+
         // Each shareable is stored along with its depth (see value_depth below)
         let mut shareables: Vec<Option<(Bound<'py, PyAny>, usize)>> = Vec::new();
         let mut string_namespaces: Vec<Vec<Bound<'py, PyAny>>> = Vec::new();
@@ -1808,7 +1817,9 @@ impl CBORDecoder {
         let mut current_immutable: bool = immutable;
         let break_marker = BREAK_MARKER.get(py).unwrap().bind(py);
         loop {
-            let result: PyResult<DecoderResult<'py>> = if let Some(previous_value) = value.take() {
+            // Errors are handled right away instead of matching on PyResult<DecoderResult> below,
+            // as moving that large value around turned out to be surprisingly slow
+            let result: DecoderResult<'py> = if let Some(previous_value) = value.take() {
                 // Call the decoder callback of the last frame
                 let frame = frames.last_mut().unwrap();
                 frame.max_child_depth = frame.max_child_depth.max(value_depth);
@@ -1822,99 +1833,130 @@ impl CBORDecoder {
                     ));
                 }
 
-                if let Some(decoder_callback) = frame.decoder_callback.as_mut() {
-                    decoder_callback(previous_value, frame.immutable)
-                        .map_err(|e| wrap_exception(py, e, &frame.typename))
-                } else if frame.contains_string_namespace {
-                    string_namespaces
-                        .pop()
-                        .expect("no string namespaces to pop from");
-                    Ok(CompleteFrame(previous_value))
-                } else if let Some(shareable_index) = frame.shareable_index {
-                    shareables[shareable_index].get_or_insert_with(|| (previous_value.clone(), 0));
-                    Ok(CompleteFrame(previous_value))
-                } else {
-                    panic!("no decoder callback, shareable index or string namespace");
+                'deliver: {
+                    let added = match &mut frame.kind {
+                        FrameKind::Array(array) => array.add_item(py, previous_value, break_marker),
+                        FrameKind::Map(map) => map.add_item(py, previous_value, break_marker, self),
+                        FrameKind::Callback(callback) => {
+                            match callback(previous_value, frame.immutable) {
+                                Ok(result) => break 'deliver result,
+                                Err(e) => Err(Box::new(e)),
+                            }
+                        }
+                        FrameKind::StringNamespace => {
+                            string_namespaces
+                                .pop()
+                                .expect("no string namespaces to pop from");
+                            Ok(AddedItem::Complete(previous_value))
+                        }
+                        FrameKind::Shareable => {
+                            let index = frame.shareable_index.expect("shareable index missing");
+                            shareables[index].get_or_insert_with(|| (previous_value.clone(), 0));
+                            Ok(AddedItem::Complete(previous_value))
+                        }
+                    };
+                    match added {
+                        Ok(AddedItem::Continue(require_immutable)) => {
+                            ContinueFrame(require_immutable)
+                        }
+                        Ok(AddedItem::Complete(value)) => CompleteFrame(value),
+                        Err(e) => {
+                            let err = wrap_exception(py, *e, &frame.typename);
+                            return Err(finalize_error(py, err));
+                        }
+                    }
                 }
             } else {
                 let (major_type, subtype) = self.read_major_and_subtype(py)?;
-                match major_type {
+                let result = match major_type {
                     0 => self.decode_uint(py, subtype),
                     1 => self.decode_negint(py, subtype),
                     2 => self.decode_bytestring(py, subtype),
                     3 => {
-                        let expects_map_key = frames.last().is_some_and(|f| f.expects_map_key);
+                        let expects_map_key = frames.last().is_some_and(
+                            |f| matches!(&f.kind, FrameKind::Map(map) if map.key.is_none()),
+                        );
                         self.decode_string(
                             py,
                             subtype,
                             expects_map_key.then_some(&mut map_key_cache),
                         )
                     }
-                    4 => self.decode_array(py, subtype, current_immutable),
-                    5 => self.decode_map(py, subtype, current_immutable),
+                    4 | 5 => {
+                        // Arrays and maps push their frames directly, rather than returning
+                        // them through DecoderResult
+                        let start = if major_type == 4 {
+                            self.begin_array(py, subtype, current_immutable)
+                        } else {
+                            self.begin_map(py, subtype, current_immutable)
+                        };
+                        match start {
+                            Ok(ContainerStart::Empty(container)) => Ok(Value(container)),
+                            Ok(ContainerStart::Frame(kind, container, indefinite)) => {
+                                // Map keys must be immutable
+                                current_immutable = current_immutable || major_type == 5;
+                                begin_frame(
+                                    &mut frames,
+                                    &mut shareables,
+                                    self.max_depth,
+                                    current_immutable,
+                                    kind,
+                                    container,
+                                    DisplayName::String(if major_type == 4 {
+                                        "array"
+                                    } else {
+                                        "map"
+                                    }),
+                                    indefinite,
+                                )?;
+                                continue;
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
                     6 => self.decode_semantic(py, subtype, current_immutable),
                     7 => self.decode_special(py, subtype),
                     _ => Err(CBORDecodeError::new_err(format!(
                         "invalid major type: {major_type}"
                     ))),
+                };
+                match result {
+                    Ok(result) => result,
+                    Err(e) => {
+                        let typename = match major_type {
+                            0 => "unsigned integer",
+                            1 => "negative integer",
+                            2 => "byte string",
+                            3 => "text string",
+                            4 => "array",
+                            5 => "map",
+                            6 => "semantic tag",
+                            7 => "special value",
+                            _ => {
+                                unreachable!("invalid major types should have been handled earlier")
+                            }
+                        };
+                        let err = wrap_exception(py, e, &DisplayName::String(typename));
+                        return Err(finalize_error(py, err));
+                    }
                 }
-                .map_err(|e| {
-                    let typename = match major_type {
-                        0 => "unsigned integer",
-                        1 => "negative integer",
-                        2 => "byte string",
-                        3 => "text string",
-                        4 => "array",
-                        5 => "map",
-                        6 => "semantic tag",
-                        7 => "special value",
-                        _ => unreachable!("invalid major types should have been handled earlier"),
-                    };
-                    wrap_exception(py, e, &DisplayName::String(typename))
-                })
             };
 
             match result {
-                Ok(BeginFrame(
-                    callback,
-                    requested_immutable,
-                    container,
-                    typename,
-                    accepts_break,
-                    is_map,
-                )) => {
-                    // A container replaces the shareable marker frame and is registered right
-                    // away so cyclic references can resolve to it
-                    let mut shareable_index = None;
-                    if let Some(frame) = frames.last_mut()
-                        && frame.decoder_callback.is_none()
-                        && let Some(container) = container
-                        && let Some(index) = frame.shareable_index
-                    {
-                        frames.pop();
-                        // The depth is not known until the container is complete, but any
-                        // reference to it before that can only create a cycle back to it
-                        shareables[index] = Some((container.clone(), 0));
-                        shareable_index = Some(index);
-                    }
+                BeginFrame(callback, requested_immutable, container, typename, accepts_break) => {
                     current_immutable = current_immutable || requested_immutable;
-                    add_frame(
+                    begin_frame(
                         &mut frames,
+                        &mut shareables,
                         self.max_depth,
-                        StackFrame {
-                            immutable: current_immutable,
-                            decoder_callback: Some(callback),
-                            shareable_index,
-                            typename,
-                            contains_string_namespace: false,
-                            accepts_break,
-                            max_child_depth: 0,
-                            is_map,
-                            expects_map_key: is_map,
-                        },
+                        current_immutable,
+                        FrameKind::Callback(callback),
+                        container,
+                        typename,
+                        accepts_break,
                     )?;
                 }
-                Ok(ContinueFrame(require_immutable)) => {
+                ContinueFrame(require_immutable) => {
                     // If require_immutable is true, the next value must be immutable
                     // Otherwise, restore the immutable flag to the previous value
                     current_immutable = if frames.len() >= 2 {
@@ -1922,14 +1964,11 @@ impl CBORDecoder {
                     } else {
                         immutable
                     } || require_immutable;
-                    let frame = frames.last_mut().unwrap();
-                    frame.immutable = current_immutable;
-                    // Maps require the next item to be immutable when it's a key
-                    frame.expects_map_key = frame.is_map && require_immutable;
+                    frames.last_mut().unwrap().immutable = current_immutable;
                 }
-                Ok(CompleteFrame(new_value)) => {
+                CompleteFrame(new_value) => {
                     let frame = frames
-                        .pop()
+                        .last()
                         .expect("received frame completion but there are no frames on the stack");
                     value_depth = frame.max_child_depth + 1;
                     // The finished value replaces the container registered up front, as
@@ -1937,32 +1976,31 @@ impl CBORDecoder {
                     if let Some(index) = frame.shareable_index {
                         shareables[index] = Some((new_value.clone(), value_depth));
                     }
+                    // Unlike pop(), this doesn't move the (fairly large) frame out of the vector
+                    frames.truncate(frames.len() - 1);
                     current_immutable = frames.last().map_or(immutable, |frame| frame.immutable);
                     value = Some(new_value);
                 }
-                Ok(Value(new_value)) => {
+                Value(new_value) => {
                     value_depth = 0;
                     value = Some(new_value);
                 }
-                Ok(StringNamespace) => {
+                StringNamespace => {
                     add_frame(
                         &mut frames,
                         self.max_depth,
                         StackFrame {
                             immutable: current_immutable,
-                            decoder_callback: None,
+                            kind: FrameKind::StringNamespace,
                             shareable_index: None,
                             typename: DisplayName::String("string namespace"),
-                            contains_string_namespace: true,
                             accepts_break: false,
                             max_child_depth: 0,
-                            is_map: false,
-                            expects_map_key: false,
                         },
                     )?;
                     string_namespaces.push(Vec::new());
                 }
-                Ok(StringValue(string, length)) => {
+                StringValue(string, length) => {
                     // Conditionally add the string to the innermost string namespace
                     if let Some(namespace) = string_namespaces.last_mut()
                         && match namespace.len() {
@@ -1978,7 +2016,7 @@ impl CBORDecoder {
                     value_depth = 0;
                     value = Some(string);
                 }
-                Ok(StringReference(index)) => {
+                StringReference(index) => {
                     frames
                         .pop()
                         .expect("  received string reference but there are no frames on the stack");
@@ -2000,25 +2038,22 @@ impl CBORDecoder {
                         .last()
                         .map_or(current_immutable, |frame| frame.immutable);
                 }
-                Ok(Shareable) => {
+                Shareable => {
                     add_frame(
                         &mut frames,
                         self.max_depth,
                         StackFrame {
                             immutable: current_immutable,
-                            decoder_callback: None,
+                            kind: FrameKind::Shareable,
                             shareable_index: Some(shareables.len()),
                             typename: DisplayName::String("shareable value"),
-                            contains_string_namespace: false,
                             accepts_break: false,
                             max_child_depth: 0,
-                            is_map: false,
-                            expects_map_key: false,
                         },
                     )?;
                     shareables.push(None);
                 }
-                Ok(SharedReference(index)) => {
+                SharedReference(index) => {
                     frames
                         .pop()
                         .expect("received shared reference but there are no frames on the stack");
@@ -2050,23 +2085,6 @@ impl CBORDecoder {
                     current_immutable = frames
                         .last()
                         .map_or(current_immutable, |frame| frame.immutable);
-                }
-                Err(err) => {
-                    // If an Exception was raised, wrap it in a CBORDecodeError
-                    // If a ValueError was raised, wrap it in a CBORDecodeError
-                    return if err.is_instance_of::<CBORDecodeError>(py) {
-                        Err(err)
-                    } else if err.is_instance_of::<PyValueError>(py)
-                        || err.is_instance_of::<PyException>(py)
-                    {
-                        Err(create_exc_from(
-                            py,
-                            CBORDecodeError::new_err(err.to_string()),
-                            Some(err),
-                        ))
-                    } else {
-                        Err(err)
-                    };
                 }
             }
 
