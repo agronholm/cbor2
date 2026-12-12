@@ -43,6 +43,10 @@ cbor2 = "cbor2.tool:main"
 [dependency-groups]
 test = [
     "coverage >= 7",
+    {include-group = "test-wheels"},
+]
+# Used for testing built wheels, where coverage isn't measured
+test-wheels = [
     "pytest",
     "hypothesis",
     "tzdata; platform_system == 'Windows'",

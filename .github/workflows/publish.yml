@@ -49,7 +49,7 @@ jobs:
         # There are no prebuilt Rust toolchains for s390x-unknown-linux-musl and
         # armv7-unknown-linux-musleabihf
         CIBW_SKIP: "*-musllinux_s390x *-musllinux_armv7l"
-        CIBW_TEST_GROUPS: "test"
+        CIBW_TEST_GROUPS: "test-wheels"
         CIBW_TEST_COMMAND: "pytest {project}/tests"
         # Install Rust in cibuildwheel environments (the minimal profile leaves out the
         # documentation and tools that are slow to install, especially under emulation)
@@ -76,7 +76,7 @@ jobs:
         # Pyodide 0.29 (Python 3.13) requires a nightly Rust toolchain, and Pyodide 315
         # (Python 3.15) is still a pre-release
         CIBW_SKIP: "cp313-* cp315-*"
-        CIBW_TEST_GROUPS: "test"
+        CIBW_TEST_GROUPS: "test-wheels"
         CIBW_TEST_COMMAND: "python -m pytest {project}/tests"
     - uses: actions/upload-artifact@v7
       with:
