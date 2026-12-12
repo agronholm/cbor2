@@ -52,10 +52,11 @@ jobs:
         CIBW_SKIP: "*-musllinux_s390x *-musllinux_armv7l"
         CIBW_TEST_GROUPS: "test"
         CIBW_TEST_COMMAND: "pytest {project}/tests"
-        # Install Rust in cibuildwheel environments
-        CIBW_BEFORE_ALL_LINUX: curl -sSf https://sh.rustup.rs | sh -s -- -y
+        # Install Rust in cibuildwheel environments (the minimal profile leaves out the
+        # documentation and tools that are slow to install, especially under emulation)
+        CIBW_BEFORE_ALL_LINUX: curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
         CIBW_ENVIRONMENT_LINUX: "PATH=$HOME/.cargo/bin:$PATH"
-        CIBW_BEFORE_ALL_MACOS: curl -sSf https://sh.rustup.rs | sh -s -- -y
+        CIBW_BEFORE_ALL_MACOS: curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
         CIBW_ENVIRONMENT_MACOS: "PATH=$HOME/.cargo/bin:$PATH"
     - uses: actions/upload-artifact@v7
       with:
