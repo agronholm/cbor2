@@ -16,8 +16,13 @@ jobs:
         include:
           - os: ubuntu-latest
             archs: auto
+          # Emulated ppc64le builds are split into two jobs to cut down the time needed for building
           - os: ubuntu-latest
             archs: ppc64le
+            libc: manylinux
+          - os: ubuntu-latest
+            archs: ppc64le
+            libc: musllinux
           - os: ubuntu-latest
             archs: s390x
           # GitHub's ARM runners can't run 32-bit ARM code, so this has to be emulated too
@@ -47,6 +52,7 @@ jobs:
       uses: pypa/cibuildwheel@v4.4
       env:
         CIBW_ARCHS: ${{ matrix.archs }}
+        CIBW_BUILD: ${{ matrix.libc && format('*-{0}_*', matrix.libc) || '*' }}
         # There are no prebuilt Rust toolchains for s390x-unknown-linux-musl and
         # armv7-unknown-linux-musleabihf
         CIBW_SKIP: "*-musllinux_s390x *-musllinux_armv7l"
@@ -60,5 +66,5 @@ jobs:
         CIBW_ENVIRONMENT_MACOS: "PATH=$HOME/.cargo/bin:$PATH"
     - uses: actions/upload-artifact@v7
       with:
-        name: wheels-${{ matrix.os }}-${{ matrix.archs }}
+        name: wheels-${{ matrix.os }}-${{ matrix.archs }}${{ matrix.libc && format('-{0}', matrix.libc) || '' }}
         path: wheelhouse/*.whl
