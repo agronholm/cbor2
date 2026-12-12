@@ -52,6 +52,8 @@ enum DecoderResult<'a> {
         // True only for an indefinite-length array or map, the sole frames a break stop code may
         // terminate. Every other frame rejects the break marker if it arrives as a data item.
         bool,
+        // True for maps, whose keys are decoded using the key cache
+        bool,
     ),
     ContinueFrame(bool),
     CompleteFrame(Bound<'a, PyAny>),
@@ -91,6 +93,56 @@ struct StackFrame<'py> {
     accepts_break: bool,
     // Depth of the deepest value delivered to this frame so far
     max_child_depth: usize,
+    is_map: bool,
+    // True when this is a map and the next item to be decoded is a key
+    expects_map_key: bool,
+}
+
+/// Cache of decoded text strings used as map keys, as the same keys tend to be repeated in many
+/// maps. This saves creating, hashing and deallocating a new string object for each of them.
+///
+/// This is a direct-mapped cache where a new key replaces any existing entry in its slot, so
+/// colliding keys from untrusted input can only cause cache misses.
+struct MapKeyCache<'py> {
+    slots: Vec<Option<(Box<[u8]>, Bound<'py, PyString>)>>,
+}
+
+const MAP_KEY_CACHE_SLOTS: usize = 512;
+const MAX_CACHED_KEY_LENGTH: usize = 64;
+
+impl<'py> MapKeyCache<'py> {
+    fn new() -> Self {
+        Self { slots: Vec::new() }
+    }
+
+    fn get_or_decode(&mut self, py: Python<'py>, bytes: &[u8]) -> PyResult<Bound<'py, PyString>> {
+        if self.slots.is_empty() {
+            self.slots.resize_with(MAP_KEY_CACHE_SLOTS, || None);
+        }
+        let mix =
+            |hash: u64, word: u64| (hash.rotate_left(5) ^ word).wrapping_mul(0xf135_7aea_2e62_a9c5);
+        let mut hash: u64 = bytes.len() as u64;
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            hash = mix(hash, u64::from_le_bytes(chunk.try_into().unwrap()));
+        }
+        let tail = chunks.remainder();
+        if !tail.is_empty() {
+            hash = mix(
+                hash,
+                tail.iter().fold(0, |word, &byte| word << 8 | byte as u64),
+            );
+        }
+        let slot = &mut self.slots[(hash >> 55) as usize % MAP_KEY_CACHE_SLOTS];
+        if let Some((cached_bytes, string)) = slot
+            && **cached_bytes == *bytes
+        {
+            return Ok(string.clone());
+        }
+        let string = PyString::from_bytes(py, bytes)?;
+        *slot = Some((bytes.into(), string.clone()));
+        Ok(string)
+    }
 }
 
 /// Decorates a function to be a two-stage decoder.
@@ -518,7 +570,12 @@ impl CBORDecoder {
         }
     }
 
-    fn decode_string<'py>(&mut self, py: Python<'py>, subtype: u8) -> PyResult<DecoderResult<'py>> {
+    fn decode_string<'py>(
+        &mut self,
+        py: Python<'py>,
+        subtype: u8,
+        map_key_cache: Option<&mut MapKeyCache<'py>>,
+    ) -> PyResult<DecoderResult<'py>> {
         // Major tag 3
         match self.decode_length_as_usize(py, subtype)? {
             None => {
@@ -565,8 +622,13 @@ impl CBORDecoder {
                 }
             }
             Some(length) if length <= 65536 && self.str_errors.is_none() => {
-                let decoded_string =
-                    self.read_with(py, length, |bytes| PyString::from_bytes(py, bytes))??;
+                let decoded_string = match map_key_cache {
+                    // Strings shorter than 2 bytes are already cached by Python
+                    Some(cache) if (2..=MAX_CACHED_KEY_LENGTH).contains(&length) => {
+                        self.read_with(py, length, |bytes| cache.get_or_decode(py, bytes))?
+                    }
+                    _ => self.read_with(py, length, |bytes| PyString::from_bytes(py, bytes))?,
+                }?;
                 Ok(StringValue(decoded_string.into_any(), length))
             }
             Some(length) if length <= 65536 => {
@@ -662,6 +724,7 @@ impl CBORDecoder {
                 None,
                 DisplayName::String("array"),
                 optional_length.is_none(),
+                false,
             ))
         } else {
             let list = PyList::empty(py);
@@ -699,6 +762,7 @@ impl CBORDecoder {
                 Some(container),
                 DisplayName::String("array"),
                 optional_length.is_none(),
+                false,
             ))
         }
     }
@@ -842,6 +906,7 @@ impl CBORDecoder {
                 None,
                 DisplayName::String("map"),
                 length_or_none.is_none(),
+                true,
             ))
         } else {
             fn check_duplicate(key: &Bound<PyAny>, dict: &Bound<PyDict>) -> PyResult<()> {
@@ -927,6 +992,7 @@ impl CBORDecoder {
                 Some(container),
                 DisplayName::String("map"),
                 length_or_none.is_none(),
+                true,
             ))
         }
     }
@@ -979,6 +1045,7 @@ impl CBORDecoder {
                                 DisplayName::PythonName(name.clone())
                             },
                             false,
+                            false,
                         ))
                     } else {
                         let callback =
@@ -990,6 +1057,7 @@ impl CBORDecoder {
                             immutable,
                             None,
                             DisplayName::SemanticTag(tagnum),
+                            false,
                             false,
                         ))
                     };
@@ -1055,6 +1123,7 @@ impl CBORDecoder {
                     Some(container),
                     DisplayName::SemanticTag(tagnum),
                     false,
+                    false,
                 ));
             }
         };
@@ -1063,6 +1132,7 @@ impl CBORDecoder {
             true,
             None,
             DisplayName::String(typename),
+            false,
             false,
         ))
     }
@@ -1495,6 +1565,7 @@ impl CBORDecoder {
             container,
             DisplayName::String("set"),
             false,
+            false,
         ))
     }
 }
@@ -1729,6 +1800,7 @@ impl CBORDecoder {
         // Each shareable is stored along with its depth (see value_depth below)
         let mut shareables: Vec<Option<(Bound<'py, PyAny>, usize)>> = Vec::new();
         let mut string_namespaces: Vec<Vec<Bound<'py, PyAny>>> = Vec::new();
+        let mut map_key_cache = MapKeyCache::new();
         let mut value: Option<Bound<'py, PyAny>> = None;
         // The number of nested frames it took to build the current value. Tracked so that shared
         // references cannot be used to build an object graph deeper than max_depth.
@@ -1770,7 +1842,14 @@ impl CBORDecoder {
                     0 => self.decode_uint(py, subtype),
                     1 => self.decode_negint(py, subtype),
                     2 => self.decode_bytestring(py, subtype),
-                    3 => self.decode_string(py, subtype),
+                    3 => {
+                        let expects_map_key = frames.last().is_some_and(|f| f.expects_map_key);
+                        self.decode_string(
+                            py,
+                            subtype,
+                            expects_map_key.then_some(&mut map_key_cache),
+                        )
+                    }
                     4 => self.decode_array(py, subtype, current_immutable),
                     5 => self.decode_map(py, subtype, current_immutable),
                     6 => self.decode_semantic(py, subtype, current_immutable),
@@ -1802,6 +1881,7 @@ impl CBORDecoder {
                     container,
                     typename,
                     accepts_break,
+                    is_map,
                 )) => {
                     // A container replaces the shareable marker frame and is registered right
                     // away so cyclic references can resolve to it
@@ -1829,6 +1909,8 @@ impl CBORDecoder {
                             contains_string_namespace: false,
                             accepts_break,
                             max_child_depth: 0,
+                            is_map,
+                            expects_map_key: is_map,
                         },
                     )?;
                 }
@@ -1840,7 +1922,10 @@ impl CBORDecoder {
                     } else {
                         immutable
                     } || require_immutable;
-                    frames.last_mut().unwrap().immutable = current_immutable;
+                    let frame = frames.last_mut().unwrap();
+                    frame.immutable = current_immutable;
+                    // Maps require the next item to be immutable when it's a key
+                    frame.expects_map_key = frame.is_map && require_immutable;
                 }
                 Ok(CompleteFrame(new_value)) => {
                     let frame = frames
@@ -1871,6 +1956,8 @@ impl CBORDecoder {
                             contains_string_namespace: true,
                             accepts_break: false,
                             max_child_depth: 0,
+                            is_map: false,
+                            expects_map_key: false,
                         },
                     )?;
                     string_namespaces.push(Vec::new());
@@ -1925,6 +2012,8 @@ impl CBORDecoder {
                             contains_string_namespace: false,
                             accepts_break: false,
                             max_child_depth: 0,
+                            is_map: false,
+                            expects_map_key: false,
                         },
                     )?;
                     shareables.push(None);
