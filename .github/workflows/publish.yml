@@ -57,6 +57,9 @@ jobs:
         # armv7-unknown-linux-musleabihf
         CIBW_SKIP: "*-musllinux_s390x *-musllinux_armv7l"
         CIBW_TEST_GROUPS: "test-wheels"
+        # Testing is slow on the emulated architectures, so only test the oldest and newest Python
+        # versions there, plus free-threaded Python
+        CIBW_TEST_SKIP: "cp31{2,3,4,4t}-*linux_{ppc64le,s390x,armv7l}"
         CIBW_TEST_COMMAND: "pytest {project}/tests"
         # Install Rust in cibuildwheel environments (the minimal profile leaves out the
         # documentation and tools that are slow to install, especially under emulation)
