@@ -44,7 +44,7 @@ jobs:
       if: matrix.archs != 'auto'
       uses: docker/setup-qemu-action@v4
     - name: Build wheels
-      uses: pypa/cibuildwheel@v4.2
+      uses: pypa/cibuildwheel@v4.4
       env:
         CIBW_ARCHS: ${{ matrix.archs }}
         # There are no prebuilt Rust toolchains for s390x-unknown-linux-musl and
