@@ -40,7 +40,7 @@ from cbor2 import (
 
 from .hypothesis_strategies import compound_types_strategy
 
-if sys.hexversion < 51314855:
+if sys.version_info < (3, 15):
     from cbor2 import frozendict
 
 

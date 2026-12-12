@@ -47,7 +47,7 @@ from cbor2 import (
     undefined,
 )
 
-if sys.hexversion < 51314855:
+if sys.version_info < (3, 15):
     from cbor2 import frozendict
 
 DECODER_MAX_DEPTH = signature(loads).parameters["max_depth"].default

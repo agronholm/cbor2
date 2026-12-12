@@ -5,7 +5,7 @@ import pytest
 
 from cbor2 import CBORSimpleValue, CBORTag, loads, undefined
 
-if sys.hexversion < 51314855:
+if sys.version_info < (3, 15):
     from cbor2 import frozendict
 
 
@@ -149,7 +149,7 @@ class TestCBORSimpleValue:
 
 class TestFrozendict:
     def test_from_dict(self) -> None:
-        d = {1: 2, "foo": "bar"}
+        d: dict[int | str, int | str] = {1: 2, "foo": "bar"}
         obj = frozendict[int | str, int | str](d)
         assert obj[1] == 2
         assert obj["foo"] == "bar"
@@ -161,7 +161,7 @@ class TestFrozendict:
         assert obj["xyz"] == 123
 
     def test_immutable(self) -> None:
-        d = {1: 2, "foo": "bar"}
+        d: dict[int | str, int | str] = {1: 2, "foo": "bar"}
         obj = frozendict[int | str, int | str](d)
         obj_hash = hash(obj)
 
