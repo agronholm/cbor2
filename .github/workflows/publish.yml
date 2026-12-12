@@ -19,6 +19,9 @@ jobs:
             archs: ppc64le
           - os: ubuntu-latest
             archs: s390x
+          # GitHub's ARM runners can't run 32-bit ARM code, so this has to be emulated too
+          - os: ubuntu-latest
+            archs: armv7l
           - os: ubuntu-24.04-arm
             archs: auto
           - os: windows-latest
@@ -43,8 +46,9 @@ jobs:
       uses: pypa/cibuildwheel@v4.2
       env:
         CIBW_ARCHS: ${{ matrix.archs }}
-        # There is no prebuilt Rust toolchain for s390x-unknown-linux-musl
-        CIBW_SKIP: "*-musllinux_s390x"
+        # There are no prebuilt Rust toolchains for s390x-unknown-linux-musl and
+        # armv7-unknown-linux-musleabihf
+        CIBW_SKIP: "*-musllinux_s390x *-musllinux_armv7l"
         CIBW_TEST_GROUPS: "test"
         CIBW_TEST_COMMAND: "pytest {project}/tests"
         # Install Rust in cibuildwheel environments
