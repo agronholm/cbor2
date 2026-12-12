@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import platform
 import re
 import struct
 import sys
@@ -932,17 +931,15 @@ def test_datetime_date_out_of_range() -> None:
     with pytest.raises(CBORDecodeError) as excinfo:
         loads(unhexlify("a6c11b00002401001b000000000000ff00"))
 
-    if platform.system() == "Windows":
-        cause_exc_class: type[Exception] | tuple[type[Exception], ...] = OSError
-    elif sys.platform == "emscripten":
-        # Pyodide 314 raises ValueError, while Pyodide 315 raises OSError
-        cause_exc_class = (ValueError, OSError)
-    elif sys.maxsize == 2147483647:
-        cause_exc_class = OverflowError
-    else:
-        cause_exc_class = ValueError
+    # The exception raised by datetime.fromtimestamp() for an out-of-range
+    # timestamp depends on the platform (OSError on Windows, OverflowError
+    # with a 32-bit time_t, ValueError otherwise). Just call
+    # datatime.fromtimestamp() to reproduce the expection flavor of the current
+    # platform.
+    with pytest.raises(Exception) as expected:
+        datetime.fromtimestamp(0x2401001B0000, timezone.utc)
 
-    assert isinstance(excinfo.value.__cause__, cause_exc_class)
+    assert type(excinfo.value.__cause__) is expected.type
 
 
 def test_datetime_timezone() -> None:
