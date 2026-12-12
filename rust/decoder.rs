@@ -23,7 +23,7 @@ use pyo3::types::{
 use pyo3::{IntoPyObjectExt, Py, PyAny, PyErrArguments, intern, pyclass};
 use std::fmt::{Display, Formatter};
 use std::io::Write;
-use std::mem::{replace, take};
+use std::mem::take;
 
 const IMMUTABLE_ATTR: &str = "_cbor2_immutable";
 const NAME_ATTR: &str = "_cbor2_name";
@@ -664,19 +664,20 @@ impl CBORDecoder {
                 optional_length.is_none(),
             ))
         } else {
-            let mut list = PyList::empty(py);
+            let list = PyList::empty(py);
             let container = list.clone().into_any();
+            // Taken out of the option when the list is complete
+            let mut list = Some(list);
             let callback: Box<DecoderCallback<'py>> = if let Some(length) = optional_length {
                 if length == 0 {
                     return Ok(Value(PyList::empty(py).into_any()));
                 }
 
                 Box::new(move |item, _immutable: bool| {
-                    list.append(item)?;
-                    if list.len() == length {
-                        Ok(CompleteFrame(
-                            replace(&mut list, PyList::empty(py)).into_any(),
-                        ))
+                    let current_list = list.as_ref().unwrap();
+                    current_list.append(item)?;
+                    if current_list.len() == length {
+                        Ok(CompleteFrame(list.take().unwrap().into_any()))
                     } else {
                         Ok(ContinueFrame(false))
                     }
@@ -685,11 +686,9 @@ impl CBORDecoder {
                 let break_marker = BREAK_MARKER.get(py).unwrap().bind(py);
                 Box::new(move |item: Bound<'py, PyAny>, _immutable: bool| {
                     if item.is(break_marker) {
-                        Ok(CompleteFrame(
-                            replace(&mut list, PyList::empty(py)).into_any(),
-                        ))
+                        Ok(CompleteFrame(list.take().unwrap().into_any()))
                     } else {
-                        list.append(item)?;
+                        list.as_ref().unwrap().append(item)?;
                         Ok(ContinueFrame(false))
                     }
                 })
@@ -856,19 +855,22 @@ impl CBORDecoder {
                 Ok(())
             }
 
-            let mut dict = PyDict::new(py);
+            let dict = PyDict::new(py);
             let container = dict.clone().into_any();
+            // Taken out of the option when the dict is complete
+            let mut dict = Some(dict);
             let callback: Box<DecoderCallback<'py>> = if let Some(length) = length_or_none {
                 let mut count = 0usize;
                 Box::new(move |item: Bound<'py, PyAny>, _immutable: bool| {
                     if let Some(key) = key.take() {
+                        let current_dict = dict.as_ref().unwrap();
                         if !allow_duplicate_keys {
-                            check_duplicate(&key, &dict)?;
+                            check_duplicate(&key, current_dict)?;
                         }
-                        dict.set_item(&key, item)?;
+                        current_dict.set_item(&key, item)?;
                         count += 1;
                         if count == length {
-                            let dict = replace(&mut dict, PyDict::new(py));
+                            let dict = dict.take().unwrap();
                             let transformed = maybe_call_object_hook(
                                 py,
                                 dict.into_any(),
@@ -895,7 +897,7 @@ impl CBORDecoder {
                                 "missing value for key in indefinite-length map",
                             ));
                         }
-                        let dict = replace(&mut dict, PyDict::new(py));
+                        let dict = dict.take().unwrap();
                         let transformed = maybe_call_object_hook(
                             py,
                             dict.into_any(),
@@ -904,10 +906,11 @@ impl CBORDecoder {
                         )?;
                         Ok(CompleteFrame(transformed))
                     } else if let Some(key) = key.take() {
+                        let current_dict = dict.as_ref().unwrap();
                         if !allow_duplicate_keys {
-                            check_duplicate(&key, &dict)?;
+                            check_duplicate(&key, current_dict)?;
                         }
-                        dict.set_item(&key, item)?;
+                        current_dict.set_item(&key, item)?;
                         Ok(ContinueFrame(true))
                     } else {
                         if strict_hashable_types {
