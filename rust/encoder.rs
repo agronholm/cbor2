@@ -1016,8 +1016,10 @@ impl CBOREncoder {
             let list = SORTED_FUNC.get(py)?.call((obj,), Some(&kwargs))?;
             Self::encode_semantic(slf, 258, list.as_any())
         } else {
-            let tuple = PyTuple::new(slf.py(), obj)?;
-            Self::encode_semantic(slf, 258, tuple.as_any())
+            // A new list is used rather than a tuple, as the empty tuple is a singleton that may
+            // already have been registered as a shared value elsewhere in the stream
+            let list = PyList::new(slf.py(), obj)?;
+            Self::encode_semantic(slf, 258, list.as_any())
         }
     }
 
@@ -1030,8 +1032,10 @@ impl CBOREncoder {
             let list = SORTED_FUNC.get(py)?.call((obj,), Some(&kwargs))?;
             Self::encode_semantic(slf, 258, list.as_any())
         } else {
-            let tuple = PyTuple::new(slf.py(), obj)?;
-            Self::encode_semantic(slf, 258, tuple.as_any())
+            // A new list is used rather than a tuple, as the empty tuple is a singleton that may
+            // already have been registered as a shared value elsewhere in the stream
+            let list = PyList::new(slf.py(), obj)?;
+            Self::encode_semantic(slf, 258, list.as_any())
         }
     }
 
