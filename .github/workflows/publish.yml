@@ -126,7 +126,7 @@ jobs:
         merge-multiple: true
         path: dist
     - name: Upload packages
-      uses: pypa/gh-action-pypi-publish@release/v1
+      uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   release:
     name: Create a GitHub release
@@ -140,10 +140,10 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - id: changelog
-      uses: agronholm/release-notes@v1
+      uses: agronholm/release-notes@ad8406a7259e63b6f3b87a20f5d6c984b93ca02f # 1.0.2
       with:
         path: docs/versionhistory.rst
-    - uses: ncipollo/release-action@v1
+    - uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
       with:
         body: ${{ steps.changelog.outputs.changelog }}
         skipIfReleaseExists: true
