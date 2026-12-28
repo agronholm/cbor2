@@ -14,6 +14,8 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
 - Improved decoder performance, particularly when decoding strings and maps
 - Fixed the decoder accepting a non-integer numerator or denominator in a rational number (tag 30)
   (`#379 <https://github.com/agronholm/cbor2/pull/379>`_; PR by @amirulian)
+- Fixed the command line tool crashing on decoded sets nested in tags or other sets,
+  complex numbers, IP interfaces and MIME messages
 
 **6.3.0** (2026-11-13)
 
