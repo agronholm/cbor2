@@ -1017,6 +1017,12 @@ def test_bigfloat() -> None:
     assert decoded == Decimal("1.5")
 
 
+def test_bigfloat_precision() -> None:
+    # Regression test for #394
+    assert loads(unhexlify("c58200c24d10000000000000000000000001")) == 2**100 + 1
+    assert loads(unhexlify("c582386301")) == Fraction(1, 2**100)
+
+
 @pytest.mark.parametrize(
     "prefix, suffix, typename",
     [
