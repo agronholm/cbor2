@@ -359,7 +359,7 @@ def test_short_reads_from_fp() -> None:
             return False
 
         def read(self, amount: int = -1) -> bytes:
-            return self._buffer.read(1 if amount > 1 else amount)
+            return self._buffer.read(min(amount, 1))
 
     data = {"hello": "world", "n": 123456}
     assert load(ShortReadStream(dumps(data))) == data
