@@ -345,6 +345,29 @@ def test_read() -> None:
             decoder.read(10)
 
 
+def test_short_reads_from_fp() -> None:
+    # A raw file-like object may return fewer bytes than requested without being
+    # at EOF; the decoder must keep reading instead of reporting a premature EOF
+    class ShortReadStream:
+        def __init__(self, data: bytes) -> None:
+            self._buffer = BytesIO(data)
+
+        def readable(self) -> bool:
+            return True
+
+        def seekable(self) -> bool:
+            return False
+
+        def read(self, amount: int = -1) -> bytes:
+            return self._buffer.read(1 if amount > 1 else amount)
+
+    data = {"hello": "world", "n": 123456}
+    assert load(ShortReadStream(dumps(data))) == data
+
+    with pytest.raises(CBORDecodeEOF):
+        load(ShortReadStream(dumps(data)[:5]))
+
+
 @pytest.mark.skipif(sys.platform == "emscripten", reason="Sockets are not available on Emscripten")
 def test_non_seekable_fp() -> None:
     sock1, sock2 = socketpair()
