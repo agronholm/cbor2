@@ -16,6 +16,7 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
   (`#379 <https://github.com/agronholm/cbor2/pull/379>`_; PR by @amirulian)
 - Fixed the decoder reporting a premature end of stream when a raw file-like object returned
   fewer bytes than requested without being at EOF, instead of continuing to read
+  (`#396 <https://github.com/agronholm/cbor2/pull/396>`_; PR by @nxn3232-svg)
 
 **6.3.0** (2026-11-13)
 
