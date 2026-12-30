@@ -10,6 +10,10 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
 - Dropped support for Python 3.10
 - Added binary wheels for the ppc64le, s390x and armv7l architectures on Linux (except for
   musllinux on s390x and armv7l)
+- Added the ``value_sharing`` parameter to :class:`CBORDecoder`, :func:`load` and :func:`loads`
+  which, when disabled, rejects shared references (tag 29) in order to prevent denial-of-service
+  attacks via nested shared references that expand exponentially
+  (`GHSA-99m7-8jhv-5j97 <https://github.com/agronholm/cbor2/security/advisories/GHSA-99m7-8jhv-5j97>`_)
 - Improved encoder performance by reducing the per-value overhead
 - Improved decoder performance, particularly when decoding strings and maps
 - Fixed the decoder accepting a non-integer numerator or denominator in a rational number (tag 30)
@@ -27,6 +31,9 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
 - Fixed the command line tool crashing on decoded sets nested in tags or other sets,
   complex numbers, IP interfaces and MIME messages
   (`#393 <https://github.com/agronholm/cbor2/pull/393>`_; PR by @fernandogzp)
+- Fixed the decoder including the ``repr()`` of arbitrarily large decoded containers in the errors
+  raised for duplicate map keys, UUIDs (tag 37) and IP networks (tag 261)
+  (`GHSA-99m7-8jhv-5j97 <https://github.com/agronholm/cbor2/security/advisories/GHSA-99m7-8jhv-5j97>`_)
 
 **6.3.0** (2026-11-13)
 

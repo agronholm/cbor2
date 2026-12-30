@@ -208,6 +208,11 @@ class TestAllowDuplicateKeys:
         with pytest.raises(CBORDecodeError, match="Duplicate map key"):
             loads(unhexlify("a20501e502"), allow_duplicate_keys=False, immutable=immutable)
 
+    def test_container_key_not_in_error(self) -> None:
+        # {(1,): 1, (1,): 2}
+        with pytest.raises(CBORDecodeError, match="Duplicate map key: value of type tuple"):
+            loads(unhexlify("a2810101810102"), allow_duplicate_keys=False)
+
 
 class TestStrictHashableTypes:
     def test_default(self) -> None:
@@ -1156,9 +1161,13 @@ def test_uuid_invalid_length() -> None:
     assert isinstance(exc.value.__cause__, ValueError)
 
 
-def test_uuid_invalid_type() -> None:
+@pytest.mark.parametrize(
+    "payload",
+    [pytest.param("d82501", id="integer"), pytest.param("d82590" + "01" * 16, id="array")],
+)
+def test_uuid_invalid_type(payload: str) -> None:
     with pytest.raises(CBORDecodeError, match="error decoding UUID") as exc:
-        loads(unhexlify("d82501"))
+        loads(unhexlify(payload))
 
     assert isinstance(exc.value.__cause__, TypeError)
 
@@ -1274,6 +1283,16 @@ class TestDeprecatedIPNetwork:
                 r"invalid mask length for IP network: b'\\x01\\x02'",
                 id="mask",
             ),
+            pytest.param(
+                "d90105a144c0a800648101",
+                "invalid mask length for IP network: value of type tuple",
+                id="mask_container",
+            ),
+            pytest.param(
+                "d90105a1810101",
+                "invalid address for IP network: value of type tuple",
+                id="address_container",
+            ),
         ],
     )
     def test_invalid(self, payload: str, pattern: str) -> None:
@@ -1340,6 +1359,22 @@ class TestSharedReference:
         decoded = loads(payload, tag_hook=tag_hook, immutable=immutable)
         assert decoded[0] == [6000, "Hello"]
         assert decoded[1] is decoded[0]
+
+    def test_value_sharing_attribute(self) -> None:
+        assert CBORDecoder(BytesIO()).value_sharing
+        assert not CBORDecoder(BytesIO(), value_sharing=False).value_sharing
+
+    def test_value_sharing_disabled(self) -> None:
+        # [shareable([]), sharedref(0)]
+        with pytest.raises(
+            CBORDecodeError,
+            match="encountered a shared reference but value sharing has been disabled",
+        ):
+            loads(unhexlify("82d81c80d81d00"), value_sharing=False)
+
+    def test_value_sharing_disabled_unreferenced(self) -> None:
+        # shareable([shareable([])])
+        assert loads(unhexlify("d81c81d81c80"), value_sharing=False) == [[]]
 
 
 class TestStringReference:

@@ -125,6 +125,7 @@ class CBORDecoder:
         allow_indefinite: bool = ...,
         allow_duplicate_keys: bool = ...,
         strict_hashable_types: bool = ...,
+        value_sharing: bool = ...,
     ) -> Self: ...
 
     # Properties
@@ -138,6 +139,8 @@ class CBORDecoder:
     def allow_duplicate_keys(self) -> bool: ...
     @property
     def strict_hashable_types(self) -> bool: ...
+    @property
+    def value_sharing(self) -> bool: ...
     def decode(self, *, immutable: bool = ...) -> Any: ...
     def read(self, amount: int, /) -> bytes: ...
 
@@ -218,6 +221,7 @@ def load(
     allow_indefinite: bool = ...,
     allow_duplicate_keys: bool = ...,
     strict_hashable_types: bool = ...,
+    value_sharing: bool = ...,
     immutable: bool = ...,
 ) -> Any: ...
 def loads(
@@ -232,6 +236,7 @@ def loads(
     allow_indefinite: bool = ...,
     allow_duplicate_keys: bool = ...,
     strict_hashable_types: bool = ...,
+    value_sharing: bool = ...,
     immutable: bool = ...,
 ) -> Any: ...
 def shareable_encoder(

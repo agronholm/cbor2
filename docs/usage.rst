@@ -110,6 +110,12 @@ it possible to serialize such cyclic references, but value sharing has to be ena
     whether you want to enable it. It also causes some line overhead, as all potentially shareable
     values must be tagged as such.
 
+.. warning:: The decoder supports shared values by default. As a small input can use nested shared
+    references to describe an exponentially large object, pass ``value_sharing=False`` to
+    :func:`load`/:func:`loads` when decoding untrusted input. This makes the decoder raise
+    :exc:`CBORDecodeError` if it encounters a shared reference. Values that are only marked as
+    shareable, but never referenced, are still accepted.
+
 String references
 -----------------
 

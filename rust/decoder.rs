@@ -255,9 +255,27 @@ impl<'py> MapFrame<'py> {
 }
 
 fn duplicate_key_error(key: &Bound<'_, PyAny>) -> PyErr {
-    match key.repr() {
-        Ok(repr) => CBORDecodeError::new_err(format!("Duplicate map key: {repr}")),
+    match describe_value(key) {
+        Ok(description) => CBORDecodeError::new_err(format!("Duplicate map key: {description}")),
         Err(e) => e,
+    }
+}
+
+fn is_scalar(value: &Bound<'_, PyAny>) -> bool {
+    value.is_instance_of::<PyString>()
+        || value.is_instance_of::<PyBytes>()
+        || value.is_instance_of::<PyInt>()
+}
+
+/// Describe a decoded value for use in an error message.
+///
+/// The repr() of a container can be exponentially larger than the input if it contains shared
+/// references, so only the type is included for anything but simple values.
+fn describe_value(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    if is_scalar(value) {
+        Ok(value.repr()?.to_string())
+    } else {
+        Ok(format!("value of type {}", value.get_type().name()?))
     }
 }
 
@@ -468,6 +486,10 @@ fn require_bignum_bytes(value: Bound<'_, PyAny>) -> PyResult<Bound<'_, PyBytes>>
 ///     if :data:`True`, raise a :exc:`CBORDecodeError` when a map key or a set element is
 ///     anything other than a text string or a byte string (this prevents attackers from crafting
 ///     maps or sets with colliding hashes as a denial-of-service attack)
+/// :param value_sharing:
+///     if :data:`False`, raise a :exc:`CBORDecodeError` when encountering a shared reference
+///     (tag 29) in the input stream (this prevents attackers from crafting small inputs that
+///     expand exponentially as a denial-of-service attack)
 ///
 /// .. _CBOR: https://cbor.io/
 #[pyclass(module = "cbor2")]
@@ -487,6 +509,8 @@ pub struct CBORDecoder {
     allow_duplicate_keys: bool,
     #[pyo3(get)]
     strict_hashable_types: bool,
+    #[pyo3(get)]
+    value_sharing: bool,
 
     read_method: Option<Py<PyAny>>,
     buffer: Option<Py<PyBytes>>,
@@ -509,6 +533,7 @@ impl CBORDecoder {
         allow_indefinite: bool,
         allow_duplicate_keys: bool,
         strict_hashable_types: bool,
+        value_sharing: bool,
     ) -> PyResult<Self> {
         let available_bytes = if let Some(buffer) = buffer.as_ref() {
             buffer.len()?
@@ -526,6 +551,7 @@ impl CBORDecoder {
             allow_indefinite,
             allow_duplicate_keys,
             strict_hashable_types,
+            value_sharing,
             semantic_decoders: semantic_decoders.map(|d| d.clone().unbind()),
             read_method: None,
             buffer: buffer.map(Bound::unbind),
@@ -1036,6 +1062,11 @@ impl CBORDecoder {
             5 => (Box::new(Self::decode_bigfloat), "bigfloat"),
             25 => (Box::new(Self::decode_stringref), "string reference"),
             28 => return Ok(Shareable),
+            29 if !self.value_sharing => {
+                return Err(CBORDecodeError::new_err(
+                    "encountered a shared reference but value sharing has been disabled",
+                ));
+            }
             29 => (Box::new(Self::decode_sharedref), "shared reference"),
             30 => (Box::new(Self::decode_rational), "rational"),
             35 => (Box::new(Self::decode_regexp), "regular expression"),
@@ -1279,7 +1310,7 @@ impl CBORDecoder {
         // Semantic tag 37
         let py = value.py();
         let kwargs = PyDict::new(py);
-        kwargs.set_item(intern!(py, "bytes"), value)?;
+        kwargs.set_item(intern!(py, "bytes"), value.cast_into::<PyBytes>()?)?;
         UUID_TYPE
             .get(py)?
             .call((), Some(&kwargs))
@@ -1448,7 +1479,17 @@ impl CBORDecoder {
         let mask_length = first_item.get_item(1)?;
         if !mask_length.is_exact_instance_of::<PyInt>() {
             return Err(CBORDecodeError::new_err(format!(
-                "invalid mask length for IP network: {mask_length}"
+                "invalid mask length for IP network: {}",
+                describe_value(&mask_length)?
+            )));
+        }
+
+        // The ipaddress module includes the repr() of an invalid address in its exceptions
+        let address = first_item.get_item(0)?;
+        if !is_scalar(&address) {
+            return Err(CBORDecodeError::new_err(format!(
+                "invalid address for IP network: {}",
+                describe_value(&address)?
             )));
         }
 
@@ -1543,6 +1584,7 @@ impl CBORDecoder {
         allow_indefinite = true,
         allow_duplicate_keys = true,
         strict_hashable_types = false,
+        value_sharing = true,
     ))]
     pub fn new(
         py: Python<'_>,
@@ -1556,6 +1598,7 @@ impl CBORDecoder {
         allow_indefinite: bool,
         allow_duplicate_keys: bool,
         strict_hashable_types: bool,
+        value_sharing: bool,
     ) -> PyResult<Self> {
         Self::new_internal(
             py,
@@ -1570,6 +1613,7 @@ impl CBORDecoder {
             allow_indefinite,
             allow_duplicate_keys,
             strict_hashable_types,
+            value_sharing,
         )
     }
 
