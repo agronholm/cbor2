@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import platform
 import re
 import struct
 import sys
@@ -923,17 +922,15 @@ def test_datetime_date_out_of_range() -> None:
     with pytest.raises(CBORDecodeError) as excinfo:
         loads(unhexlify("a6c11b00002401001b000000000000ff00"))
 
-    if platform.system() == "Windows":
-        cause_exc_class: type[Exception] | tuple[type[Exception], ...] = OSError
-    elif sys.platform == "emscripten":
-        # Pyodide 314 raises ValueError, while Pyodide 315 raises OSError
-        cause_exc_class = (ValueError, OSError)
-    elif sys.maxsize == 2147483647:
-        cause_exc_class = OverflowError
-    else:
-        cause_exc_class = ValueError
+    # The exception raised by datetime.fromtimestamp() for an out-of-range
+    # timestamp depends on the platform (OSError on Windows, OverflowError
+    # with a 32-bit time_t, ValueError otherwise). Just call
+    # datetime.fromtimestamp() to reproduce the exception flavor of the current
+    # platform.
+    with pytest.raises(Exception) as expected:
+        datetime.fromtimestamp(0x2401001B0000, UTC)
 
-    assert isinstance(excinfo.value.__cause__, cause_exc_class)
+    assert type(excinfo.value.__cause__) is expected.type
 
 
 def test_datetime_timezone() -> None:
@@ -990,6 +987,21 @@ def test_decimal_precision() -> None:
 def test_bigfloat() -> None:
     decoded = loads(unhexlify("c5822003"))
     assert decoded == Decimal("1.5")
+
+
+@pytest.mark.parametrize(
+    "prefix, suffix, typename",
+    [
+        pytest.param("c48200c2", "", "decimal fraction", id="fraction_mantissa"),
+        pytest.param("c58200c2", "", "bigfloat", id="bigfloat_mantissa"),
+        pytest.param("c582c3", "01", "bigfloat", id="bigfloat_exponent"),
+    ],
+)
+def test_decimal_integer_too_long(prefix: str, suffix: str, typename: str) -> None:
+    # A 2000-byte integer has more digits than Python's integer string conversion limit
+    payload = unhexlify(f"{prefix}5907d0{'ff' * 2000}{suffix}")
+    with pytest.raises(CBORDecodeError, match=f"error decoding {typename}"):
+        loads(payload)
 
 
 @pytest.mark.parametrize(
