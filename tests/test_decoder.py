@@ -934,7 +934,7 @@ def test_datetime_date_out_of_range() -> None:
     # The exception raised by datetime.fromtimestamp() for an out-of-range
     # timestamp depends on the platform (OSError on Windows, OverflowError
     # with a 32-bit time_t, ValueError otherwise). Just call
-    # datatime.fromtimestamp() to reproduce the expection flavor of the current
+    # datetime.fromtimestamp() to reproduce the exception flavor of the current
     # platform.
     with pytest.raises(Exception) as expected:
         datetime.fromtimestamp(0x2401001B0000, timezone.utc)
