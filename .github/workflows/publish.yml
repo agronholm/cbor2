@@ -27,7 +27,7 @@ jobs:
           # GitHub's ARM runners can't run 32-bit ARM code, so this has to be emulated too
           - os: ubuntu-latest
             archs: armv7l
-          - os: ubuntu-24.04-arm
+          - os: ubuntu-26.04-arm
             archs: auto
           - os: windows-latest
             archs: auto
