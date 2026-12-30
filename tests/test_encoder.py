@@ -533,12 +533,27 @@ def test_not_cyclic_same_object(value_sharing: bool, expected: str) -> None:
     assert dumps(b, value_sharing=value_sharing) == unhexlify(expected)
 
 
+@pytest.mark.parametrize("canonical", [False, True])
+def test_value_sharing_same_set(canonical: bool) -> None:
+    """Test that a set included twice is encoded once, and is the same object after decoding."""
+    value = {1}
+    encoded = dumps([value, value], value_sharing=True, canonical=canonical)
+    assert encoded == unhexlify("d81c82d81cd901028101d81d01")
+    decoded = loads(encoded)
+    assert decoded == [value, value]
+    assert decoded[0] is decoded[1]
+
+
 @pytest.mark.parametrize(
-    "value", [pytest.param(set(), id="set"), pytest.param(frozenset(), id="frozenset")]
+    "value, expected",
+    [
+        pytest.param(set(), "d81c82d81c80d81cd9010280", id="set"),
+        pytest.param(frozenset(), "d81c82d81c80d90102d81c80", id="frozenset"),
+    ],
 )
-def test_value_sharing_empty_set_after_empty_tuple(value: Set[Any]) -> None:
+def test_value_sharing_empty_set_after_empty_tuple(value: Set[Any], expected: str) -> None:
     """Test that an empty set is not encoded as a reference to an unrelated empty tuple."""
-    assert dumps([(), value], value_sharing=True) == unhexlify("d81c82d81c80d90102d81c80")
+    assert dumps([(), value], value_sharing=True) == unhexlify(expected)
 
 
 def test_unsupported_type() -> None:
