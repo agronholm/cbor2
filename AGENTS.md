@@ -118,7 +118,8 @@ If there is no linked issue, link to the pull request itself instead (add or upd
 after the PR is created to get the PR number).
 
 Breaking changes (as defined by Semantic Versioning 2.0) **MUST** be prefixed with
-`**BACKWARD INCOMPATIBLE**`.
+`**BACKWARD INCOMPATIBLE**`. Dropping support for a Python version is not a breaking change, as
+installers will keep using the last compatible release on that Python version.
 
 Place the entry after the last entry of its category in the relevant version section. The
 categories are ordered as follows, with no separation between them:

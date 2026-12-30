@@ -13,7 +13,7 @@ from ipaddress import (
     IPv6Network,
 )
 from re import Pattern
-from typing import IO, Any, Generic, TypeAlias, final, overload
+from typing import IO, Any, Generic, Self, TypeAlias, final, overload
 from uuid import UUID
 
 if sys.version_info < (3, 15):
@@ -33,11 +33,6 @@ if sys.version_info >= (3, 12):
     from collections.abc import Buffer
 else:
     from typing_extensions import Buffer
-
-if sys.version_info >= (3, 11):
-    from typing import Self
-else:
-    from typing_extensions import Self
 
 _T = TypeVar("_T")
 _T_co = TypeVar("_T_co", covariant=True)
@@ -76,7 +71,6 @@ class CBOREncoder:
         indefinite_containers: bool = ...,
     ) -> Self: ...
     fp: IO[bytes]
-    def flush(self) -> None: ...
     def write(self, buf: bytes, /) -> int: ...
     def encode(self, obj: object, /) -> None: ...
     def encode_to_bytes(self, obj: object, /) -> bytes: ...

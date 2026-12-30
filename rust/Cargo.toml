@@ -16,3 +16,8 @@ pyo3 = { version = "0.30.1", features = ["extension-module", "num-bigint", "bigd
 
 [build-dependencies]
 pyo3-build-config = { version = "0.30.1", features = ["resolve-config"] }
+
+# Unoptimized builds use so much stack per nesting level that encoding deeply nested tags overflows
+# the 2 MB main thread stack on Windows before MAX_ENCODE_DEPTH is reached
+[profile.dev]
+opt-level = 1
