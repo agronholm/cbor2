@@ -990,6 +990,21 @@ def test_bigfloat() -> None:
 
 
 @pytest.mark.parametrize(
+    "prefix, suffix, typename",
+    [
+        pytest.param("c48200c2", "", "decimal fraction", id="fraction_mantissa"),
+        pytest.param("c58200c2", "", "bigfloat", id="bigfloat_mantissa"),
+        pytest.param("c582c3", "01", "bigfloat", id="bigfloat_exponent"),
+    ],
+)
+def test_decimal_integer_too_long(prefix: str, suffix: str, typename: str) -> None:
+    # A 2000-byte integer has more digits than Python's integer string conversion limit
+    payload = unhexlify(f"{prefix}5907d0{'ff' * 2000}{suffix}")
+    with pytest.raises(CBORDecodeError, match=f"error decoding {typename}"):
+        loads(payload)
+
+
+@pytest.mark.parametrize(
     "payload, typename, field",
     [
         pytest.param(

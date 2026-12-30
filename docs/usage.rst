@@ -165,6 +165,12 @@ Tag   Semantics                                Python type(s)
 Any unsupported semantic tags encountered by the decoder will be decoded as :class:`CBORTag`
 objects.
 
+The mantissa of a decimal fraction (tag 4) and both the exponent and the mantissa of a bigfloat
+(tag 5) are subject to Python's integer string conversion length limit (see
+:func:`sys.set_int_max_str_digits`). Decoding a longer integer raises :exc:`CBORDecodeError`.
+The encoder has no such limit, so it can encode a :class:`~decimal.Decimal` that the decoder
+refuses with the default settings.
+
 Encoder support for built-in CBOR types
 ---------------------------------------
 

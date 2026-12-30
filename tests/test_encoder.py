@@ -544,6 +544,18 @@ def test_value_sharing_same_set(canonical: bool) -> None:
     assert decoded[0] is decoded[1]
 
 
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        pytest.param(set(), "d81c82d81c80d81cd9010280", id="set"),
+        pytest.param(frozenset(), "d81c82d81c80d90102d81c80", id="frozenset"),
+    ],
+)
+def test_value_sharing_empty_set_after_empty_tuple(value: Set[Any], expected: str) -> None:
+    """Test that an empty set is not encoded as a reference to an unrelated empty tuple."""
+    assert dumps([(), value], value_sharing=True) == unhexlify(expected)
+
+
 def test_unsupported_type() -> None:
     with pytest.raises(CBOREncodeError, match=r"cannot encode type <class 'function'>"):
         dumps(lambda: None)
