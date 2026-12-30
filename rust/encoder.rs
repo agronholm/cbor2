@@ -1217,7 +1217,8 @@ impl CBOREncoder {
         };
 
         // Register the set itself as the shared value, not the temporary list or tuple
-        let length = (!slf.borrow().indefinite_containers).then_some(obj.len() as u64);
+        let num_items = items.len()? as u64;
+        let length = (!slf.borrow().indefinite_containers).then_some(num_items);
         let enc = &mut EncoderBorrow::new(slf);
         Self::encode_container(enc, obj, 6, Some(258), |enc| {
             enc.get().encode_length(py, 4, length)?;
