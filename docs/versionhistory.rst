@@ -19,6 +19,11 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
   limit (:func:`sys.get_int_max_str_digits`) now raises ``CBORDecodeError``
   (`GHSA-rhh2-gg8m-rp6j <https://github.com/agronholm/cbor2/security/advisories/GHSA-rhh2-gg8m-rp6j>`_;
   PR by @joszamama)
+- Fixed the encoder emitting an empty set or frozenset as a reference to an unrelated empty tuple
+  when value sharing is enabled, producing output that could not be decoded
+  (`#383 <https://github.com/agronholm/cbor2/pull/383>`_; PR by @marco8154)
+- Fixed sets not being shared when value sharing is enabled, a regression from 5.x
+  (`#397 <https://github.com/agronholm/cbor2/pull/397>`_; PR by @ruyasoft-dev)
 - Fixed the command line tool crashing on decoded sets nested in tags or other sets,
   complex numbers, IP interfaces and MIME messages
   (`#393 <https://github.com/agronholm/cbor2/pull/393>`_; PR by @fernandogzp)

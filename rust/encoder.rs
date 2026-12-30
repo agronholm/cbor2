@@ -1207,16 +1207,29 @@ impl CBOREncoder {
 
     fn encode_set(slf: &Bound<'_, Self>, obj: &Bound<'_, PySet>) -> PyResult<()> {
         // Semantic tag 258
-        if slf.borrow().canonical {
-            let py = slf.py();
+        let py = slf.py();
+        let items = if slf.borrow().canonical {
             let kwargs = PyDict::new(py);
             kwargs.set_item("key", slf.getattr("encode_sortable_key")?)?;
-            let list = SORTED_FUNC.get(py)?.call((obj,), Some(&kwargs))?;
-            Self::encode_semantic(slf, 258, list.as_any())
+            SORTED_FUNC.get(py)?.call((obj,), Some(&kwargs))?
         } else {
-            let tuple = PyTuple::new(slf.py(), obj)?;
-            Self::encode_semantic(slf, 258, tuple.as_any())
-        }
+            PyTuple::new(py, obj)?.into_any()
+        };
+
+        // Register the set itself as the shared value, not the temporary list or tuple
+        let num_items = items.len()? as u64;
+        let length = (!slf.borrow().indefinite_containers).then_some(num_items);
+        let enc = &mut EncoderBorrow::new(slf);
+        Self::encode_container(enc, obj, 6, Some(258), |enc| {
+            enc.get().encode_length(py, 4, length)?;
+            for value in items.try_iter()? {
+                Self::encode_value_internal(enc, &value?)?;
+            }
+            if length.is_none() {
+                enc.get().write_byte(py, 0xff)?;
+            }
+            Ok(())
+        })
     }
 
     fn encode_frozenset(slf: &Bound<'_, Self>, obj: &Bound<'_, PyFrozenSet>) -> PyResult<()> {
@@ -1228,8 +1241,10 @@ impl CBOREncoder {
             let list = SORTED_FUNC.get(py)?.call((obj,), Some(&kwargs))?;
             Self::encode_semantic(slf, 258, list.as_any())
         } else {
-            let tuple = PyTuple::new(slf.py(), obj)?;
-            Self::encode_semantic(slf, 258, tuple.as_any())
+            // A new list is used rather than a tuple, as the empty tuple is a singleton that may
+            // already have been registered as a shared value elsewhere in the stream
+            let list = PyList::new(slf.py(), obj)?;
+            Self::encode_semantic(slf, 258, list.as_any())
         }
     }
 
