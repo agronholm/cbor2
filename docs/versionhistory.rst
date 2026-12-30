@@ -19,6 +19,9 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
   limit (:func:`sys.get_int_max_str_digits`) now raises ``CBORDecodeError``
   (`GHSA-rhh2-gg8m-rp6j <https://github.com/agronholm/cbor2/security/advisories/GHSA-rhh2-gg8m-rp6j>`_;
   PR by @joszamama)
+- Fixed :class:`frozendict` not being picklable or copyable (with :mod:`copy`) on Python 3.14 and
+  earlier
+  (`#384 <https://github.com/agronholm/cbor2/pull/384>`_; PR by @marco8154)
 
 **6.3.0** (2026-11-13)
 
