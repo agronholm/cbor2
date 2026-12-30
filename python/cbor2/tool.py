@@ -54,7 +54,7 @@ default_encoders: dict[type, Callable[[Any], Any]] = {
     set: list,
     frozenset: list,
     complex: str,
-    Message: Message.as_string,
+    Message: str,
     re.Pattern: lambda x: x.pattern,
     ipaddress.IPv4Address: str,
     ipaddress.IPv6Address: str,
