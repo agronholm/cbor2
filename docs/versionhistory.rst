@@ -24,6 +24,9 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
   (`#383 <https://github.com/agronholm/cbor2/pull/383>`_; PR by @marco8154)
 - Fixed sets not being shared when value sharing is enabled, a regression from 5.x
   (`#397 <https://github.com/agronholm/cbor2/pull/397>`_; PR by @ruyasoft-dev)
+- Fixed the command line tool crashing on decoded sets nested in tags or other sets,
+  complex numbers, IP interfaces and MIME messages
+  (`#393 <https://github.com/agronholm/cbor2/pull/393>`_; PR by @fernandogzp)
 
 **6.3.0** (2026-11-13)
 

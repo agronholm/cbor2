@@ -15,6 +15,7 @@ import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import ExitStack
 from datetime import date, datetime
+from email.message import Message
 from functools import partial
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal, TypeAlias, TypeVar
 
@@ -51,11 +52,16 @@ default_encoders: dict[type, Callable[[Any], Any]] = {
     uuid.UUID: lambda x: x.urn,
     CBORTag: lambda x: {f"CBORTag:{x.tag:d}": x.value},
     set: list,
+    frozenset: list,
+    complex: str,
+    Message: str,
     re.Pattern: lambda x: x.pattern,
     ipaddress.IPv4Address: str,
     ipaddress.IPv6Address: str,
     ipaddress.IPv4Network: str,
     ipaddress.IPv6Network: str,
+    ipaddress.IPv4Interface: str,
+    ipaddress.IPv6Interface: str,
 }
 
 
