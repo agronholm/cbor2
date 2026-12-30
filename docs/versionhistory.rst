@@ -14,6 +14,11 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
 - Improved decoder performance, particularly when decoding strings and maps
 - Fixed the decoder accepting a non-integer numerator or denominator in a rational number (tag 30)
   (`#379 <https://github.com/agronholm/cbor2/pull/379>`_; PR by @amirulian)
+- Fixed quadratic decoding time for a decimal fraction (tag 4) or a bigfloat (tag 5) with a very
+  large mantissa or exponent; an integer longer than Python's integer string conversion length
+  limit (:func:`sys.get_int_max_str_digits`) now raises ``CBORDecodeError``
+  (`GHSA-rhh2-gg8m-rp6j <https://github.com/agronholm/cbor2/security/advisories/GHSA-rhh2-gg8m-rp6j>`_;
+  PR by @joszamama)
 
 **6.3.0** (2026-11-13)
 

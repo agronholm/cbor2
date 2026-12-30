@@ -1205,8 +1205,10 @@ impl CBORDecoder {
         {
             let exp = require_integer(tuple.get_item(0)?, "exponent")?;
             let mantissa = require_integer(tuple.get_item(1)?, "mantissa")?;
+            // Converting through str() applies Python's integer string conversion limit
+            // (sys.get_int_max_str_digits()); Decimal(int) takes quadratic time on huge values
             let sig_tuple = decimal_class
-                .call1((mantissa,))?
+                .call1((mantissa.str()?,))?
                 .call_method0(intern!(py, "as_tuple"))?
                 .cast_into::<PyTuple>()?;
             let sign = sig_tuple.get_item(0)?;
@@ -1222,8 +1224,11 @@ impl CBORDecoder {
         let tuple = require_tuple(value, 2)?;
         let decimal_class = DECIMAL_TYPE.get(py)?;
         {
-            let exp = decimal_class.call1((require_integer(tuple.get_item(0)?, "exponent")?,))?;
-            let sig = decimal_class.call1((require_integer(tuple.get_item(1)?, "mantissa")?,))?;
+            // See decode_fraction() for why both integers are converted through str()
+            let exp = require_integer(tuple.get_item(0)?, "exponent")?;
+            let exp = decimal_class.call1((exp.str()?,))?;
+            let mantissa = require_integer(tuple.get_item(1)?, "mantissa")?;
+            let sig = decimal_class.call1((mantissa.str()?,))?;
             let exp = PyInt::new(py, 2).pow(exp, py.None())?;
             sig.mul(exp).map(CompleteFrame)
         }
