@@ -937,7 +937,7 @@ def test_datetime_date_out_of_range() -> None:
     # datetime.fromtimestamp() to reproduce the exception flavor of the current
     # platform.
     with pytest.raises(Exception) as expected:
-        datetime.fromtimestamp(0x2401001B0000, timezone.utc)
+        datetime.fromtimestamp(0x2401001B0000, UTC)
 
     assert type(excinfo.value.__cause__) is expected.type
 
