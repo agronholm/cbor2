@@ -5,7 +5,7 @@ Version history
 
 This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
 
-**UNRELEASED**
+**6.4.0**
 
 - Dropped support for Python 3.10
 - Added binary wheels for the ppc64le, s390x and armv7l architectures on Linux (except for
