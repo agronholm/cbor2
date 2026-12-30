@@ -15,15 +15,13 @@ no extra objects existed. The ideal output is obviously "-" in all rows.
 import sys
 import tracemalloc
 from collections import OrderedDict, namedtuple
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
 
 import objgraph
 
 import cbor2
-
-UTC = timezone.utc
 
 TEST_VALUES = [
     # label, kwargs, value

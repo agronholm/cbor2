@@ -6,7 +6,7 @@ from hypothesis import strategies
 from hypothesis.internal.filtering import Ex
 from hypothesis.strategies import DrawFn, SearchStrategy
 
-if sys.hexversion < 51314855:
+if sys.version_info < (3, 15):
     from cbor2 import frozendict
 
 # Tune these for test run time

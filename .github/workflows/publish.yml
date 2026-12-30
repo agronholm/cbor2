@@ -12,12 +12,29 @@ jobs:
   binary-wheels:
     strategy:
       matrix:
-        os:
-          - ubuntu-latest
-          - ubuntu-24.04-arm
-          - windows-latest
-          - windows-11-arm
-          - macos-latest
+        include:
+          - os: ubuntu-latest
+            archs: auto
+          # Emulated ppc64le builds are split into two jobs to cut down the time needed for building
+          - os: ubuntu-latest
+            archs: ppc64le
+            libc: manylinux
+          - os: ubuntu-latest
+            archs: ppc64le
+            libc: musllinux
+          - os: ubuntu-latest
+            archs: s390x
+          # GitHub's ARM runners can't run 32-bit ARM code, so this has to be emulated too
+          - os: ubuntu-latest
+            archs: armv7l
+          - os: ubuntu-24.04-arm
+            archs: auto
+          - os: windows-latest
+            archs: auto
+          - os: windows-11-arm
+            archs: auto
+          - os: macos-latest
+            archs: auto
     runs-on: ${{ matrix.os }}
     environment: release
     steps:
@@ -27,20 +44,31 @@ jobs:
       if: runner.os == 'Windows'
       with:
         toolchain: stable
+    - name: Set up QEMU
+      if: matrix.archs != 'auto'
+      uses: docker/setup-qemu-action@v4
     - name: Build wheels
-      uses: pypa/cibuildwheel@v4.2
+      uses: pypa/cibuildwheel@v4.4
       env:
-        CIBW_ARCHS: "auto"
-        CIBW_TEST_GROUPS: "test"
+        CIBW_ARCHS: ${{ matrix.archs }}
+        CIBW_BUILD: ${{ matrix.libc && format('*-{0}_*', matrix.libc) || '*' }}
+        # There are no prebuilt Rust toolchains for s390x-unknown-linux-musl and
+        # armv7-unknown-linux-musleabihf
+        CIBW_SKIP: "*-musllinux_s390x *-musllinux_armv7l"
+        CIBW_TEST_GROUPS: "test-wheels"
+        # Testing is slow on the emulated architectures, so only test the oldest and newest Python
+        # versions there, plus free-threaded Python
+        CIBW_TEST_SKIP: "cp31{2,3,4,4t}-*linux_{ppc64le,s390x,armv7l}"
         CIBW_TEST_COMMAND: "pytest {project}/tests"
-        # Install Rust in cibuildwheel environments
-        CIBW_BEFORE_ALL_LINUX: curl -sSf https://sh.rustup.rs | sh -s -- -y
+        # Install Rust in cibuildwheel environments (the minimal profile leaves out the
+        # documentation and tools that are slow to install, especially under emulation)
+        CIBW_BEFORE_ALL_LINUX: curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
         CIBW_ENVIRONMENT_LINUX: "PATH=$HOME/.cargo/bin:$PATH"
-        CIBW_BEFORE_ALL_MACOS: curl -sSf https://sh.rustup.rs | sh -s -- -y
+        CIBW_BEFORE_ALL_MACOS: curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
         CIBW_ENVIRONMENT_MACOS: "PATH=$HOME/.cargo/bin:$PATH"
     - uses: actions/upload-artifact@v7
       with:
-        name: wheels-${{ matrix.os }}
+        name: wheels-${{ matrix.os }}-${{ matrix.archs }}${{ matrix.libc && format('-{0}', matrix.libc) || '' }}
         path: wheelhouse/*.whl
 
   pyodide-wheels:
@@ -57,7 +85,7 @@ jobs:
         # Pyodide 0.29 (Python 3.13) requires a nightly Rust toolchain, and Pyodide 315
         # (Python 3.15) is still a pre-release
         CIBW_SKIP: "cp313-* cp315-*"
-        CIBW_TEST_GROUPS: "test"
+        CIBW_TEST_GROUPS: "test-wheels"
         CIBW_TEST_COMMAND: "python -m pytest {project}/tests"
     - uses: actions/upload-artifact@v7
       with:
