@@ -14,10 +14,36 @@ use pyo3::types::{
 };
 use pyo3::{IntoPyObjectExt, Py, PyAny, intern, pyclass};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::{swap, take};
 
 type EncoderFn = fn(&Bound<CBOREncoder>, &Bound<PyAny>) -> PyResult<()>;
 type EncoderLookupVec = Vec<(Py<PyType>, EncoderFn)>;
+
+/// A fast hasher for object addresses.
+///
+/// The default hasher (SipHash) is slow for this purpose, and its resistance to hash flooding
+/// is not needed as memory addresses cannot be chosen by an attacker.
+#[derive(Default)]
+struct AddressHasher(u64);
+
+impl Hasher for AddressHasher {
+    fn finish(&self) -> u64 {
+        // Addresses are aligned, so the low bits of the product would always be zero without the
+        // rotation
+        self.0.rotate_left(26)
+    }
+
+    fn write(&mut self, _bytes: &[u8]) {
+        unreachable!("AddressHasher only supports usize keys")
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.0 = (value as u64).wrapping_mul(0xf135_7aea_2e62_a9c5);
+    }
+}
+
+type AddressMap<V> = HashMap<usize, V, BuildHasherDefault<AddressHasher>>;
 
 static DATETIME_COMBINE_FUNC: PyImportable = PyImportable::new("datetime", "datetime.combine");
 static TZINFO_TYPE: PyImportable = PyImportable::new("datetime", "tzinfo");
@@ -130,7 +156,7 @@ pub struct CBOREncoder {
     encoders: Option<Py<PyMapping>>,
     write_method: Option<Py<PyAny>>,
     pub buffer: Vec<u8>,
-    shared_containers: HashMap<usize, (Py<PyAny>, Option<Py<PyInt>>)>,
+    shared_containers: AddressMap<(Py<PyAny>, Option<usize>)>,
     string_references: HashMap<String, usize>,
     bytes_references: HashMap<Vec<u8>, usize>,
     encode_depth: usize,
@@ -142,6 +168,33 @@ const MAX_BUFFER_SIZE: usize = 4096;
 /// ``max_depth`` of the decoder. This prevents a stack overflow (and an interpreter crash)
 /// when encoding self-referential tags constructed by the decoder via tags 28 and 29.
 const MAX_ENCODE_DEPTH: usize = 400;
+
+/// A lazily acquired mutable borrow of an encoder.
+///
+/// Borrowing the encoder is relatively expensive, so the same borrow is used for encoding a value
+/// and everything nested in it. The borrow must be released before running any Python code, as
+/// that code might access the encoder. It is acquired again automatically on the next access.
+struct EncoderBorrow<'a, 'py> {
+    slf: &'a Bound<'py, CBOREncoder>,
+    borrow: Option<PyRefMut<'py, CBOREncoder>>,
+}
+
+impl<'a, 'py> EncoderBorrow<'a, 'py> {
+    fn new(slf: &'a Bound<'py, CBOREncoder>) -> Self {
+        Self { slf, borrow: None }
+    }
+
+    fn get(&mut self) -> &mut CBOREncoder {
+        let slf = self.slf;
+        self.borrow.get_or_insert_with(|| slf.borrow_mut())
+    }
+
+    /// Release the borrow, and return the encoder object for passing to Python code.
+    fn release(&mut self) -> &'a Bound<'py, CBOREncoder> {
+        self.borrow = None;
+        self.slf
+    }
+}
 
 impl CBOREncoder {
     pub fn new_internal(
@@ -170,7 +223,7 @@ impl CBOREncoder {
             encoders: encoders.map(|e| e.clone().unbind()),
             write_method: None,
             buffer: Vec::new(),
-            shared_containers: HashMap::new(),
+            shared_containers: AddressMap::default(),
             string_references: HashMap::new(),
             bytes_references: HashMap::new(),
             encode_depth: 0,
@@ -189,42 +242,40 @@ impl CBOREncoder {
         f: impl FnOnce() -> PyResult<()>,
     ) -> PyResult<()> {
         let py = slf.py();
-        let value_sharing = slf.borrow().value_sharing;
-        let value_id = obj.as_ptr() as usize;
-
         let mut this = slf.borrow_mut();
-        let option = this.shared_containers.get(&value_id);
-        match option {
+        let value_sharing = this.value_sharing;
+        let value_id = obj.as_ptr() as usize;
+        match this
+            .shared_containers
+            .get(&value_id)
+            .map(|(_, index)| *index)
+        {
             None => {
                 if value_sharing {
                     // Mark the container as shareable
-                    let next_index = PyInt::new(py, this.shared_containers.len()).unbind();
-                    this.shared_containers.insert(
-                        value_id,
-                        (obj.clone().unbind(), Some(next_index.clone_ref(py))),
-                    );
+                    let next_index = this.shared_containers.len();
+                    this.shared_containers
+                        .insert(value_id, (obj.clone().unbind(), Some(next_index)));
                     this.encode_length(py, 6, Some(28))?;
                     drop(this);
-                    f().map(|_| ())
+                    f()
                 } else {
                     this.shared_containers
                         .insert(value_id, (obj.clone().unbind(), None));
                     drop(this);
                     let result = f();
                     slf.borrow_mut().shared_containers.remove(&value_id);
-                    result.map(|_| ())
+                    result
                 }
             }
-            Some((_, None)) => Err(CBOREncodeValueError::new_err(
+            Some(None) => Err(CBOREncodeValueError::new_err(
                 "cyclic data structure detected",
             )),
-            Some((_, Some(index))) => {
+            Some(Some(index)) => {
                 // Generate a reference to the previous index instead of
                 // encoding this again
-                let value = index.clone_ref(py);
                 this.encode_length(py, 6, Some(29))?;
-                drop(this);
-                Self::encode_int(slf, value.bind(py))
+                this.encode_length(py, 0, Some(index as u64))
             }
         }
     }
@@ -240,17 +291,6 @@ impl CBOREncoder {
         result
     }
 
-    /// Call the given function with string namespacing disabled in the encoder.
-    fn disable_string_namespacing<T>(slf: &Bound<'_, Self>, f: impl FnOnce() -> T) -> T {
-        let mut this = slf.borrow_mut();
-        let old_string_namespacing = this.string_namespacing;
-        this.string_namespacing = false;
-        drop(this);
-        let result = f();
-        slf.borrow_mut().string_namespacing = old_string_namespacing;
-        result
-    }
-
     /// Call the given function with string referencing disabled in the encoder.
     fn disable_string_referencing<T>(slf: &Bound<'_, Self>, f: impl FnOnce() -> T) -> T {
         let mut this = slf.borrow_mut();
@@ -262,17 +302,73 @@ impl CBOREncoder {
         result
     }
 
-    fn encode_container(
-        slf: &Bound<'_, Self>,
+    /// Encode an array or a map.
+    ///
+    /// This does the equivalent of ``encode_shared()`` with string namespacing disabled, but
+    /// without releasing the borrow of the encoder. A length of ``None`` means an indefinite
+    /// container.
+    fn encode_container<'a, 'py>(
+        enc: &mut EncoderBorrow<'a, 'py>,
         obj: &Bound<'_, PyAny>,
-        f: impl FnOnce() -> PyResult<()>,
+        major_tag: u8,
+        length: Option<usize>,
+        encode_items: impl FnOnce(&mut EncoderBorrow<'a, 'py>) -> PyResult<()>,
     ) -> PyResult<()> {
-        if slf.borrow().string_namespacing {
+        let py = obj.py();
+        let this = enc.get();
+        let old_string_namespacing = this.string_namespacing;
+        if old_string_namespacing {
             // Create a new string reference domain
-            slf.borrow_mut().encode_length(slf.py(), 6, Some(256))?;
+            this.encode_length(py, 6, Some(256))?;
+            this.string_namespacing = false;
         }
 
-        Self::disable_string_namespacing(slf, || Self::encode_shared(slf, obj, f))
+        let value_id = obj.as_ptr() as usize;
+        let result = match this
+            .shared_containers
+            .get(&value_id)
+            .map(|(_, index)| *index)
+        {
+            None => {
+                let value_sharing = this.value_sharing;
+                let index = value_sharing.then(|| this.shared_containers.len());
+                this.shared_containers
+                    .insert(value_id, (obj.clone().unbind(), index));
+                let mut result = if value_sharing {
+                    // Mark the container as shareable
+                    this.encode_length(py, 6, Some(28))
+                } else {
+                    Ok(())
+                };
+                if result.is_ok() {
+                    result = this.encode_length(py, major_tag, length.map(|len| len as u64));
+                }
+                if result.is_ok() {
+                    result = encode_items(enc);
+                }
+
+                let this = enc.get();
+                if result.is_ok() && length.is_none() {
+                    // Break stop code for indefinite containers
+                    result = this.write_byte(py, 0xff);
+                }
+                if !value_sharing {
+                    this.shared_containers.remove(&value_id);
+                }
+                result
+            }
+            Some(None) => Err(CBOREncodeValueError::new_err(
+                "cyclic data structure detected",
+            )),
+            Some(Some(index)) => {
+                // Generate a reference to the previous index instead of
+                // encoding this again
+                this.encode_length(py, 6, Some(29))
+                    .and_then(|_| this.encode_length(py, 0, Some(index as u64)))
+            }
+        };
+        enc.get().string_namespacing = old_string_namespacing;
+        result
     }
 
     fn write_internal(&mut self, py: Python<'_>, data: &[u8]) -> PyResult<()> {
@@ -349,6 +445,390 @@ impl CBOREncoder {
                 Ok(false)
             }
         }
+    }
+
+    fn write_string(&mut self, py: Python<'_>, string: &str) -> PyResult<()> {
+        let encoded = string.as_bytes();
+        self.encode_length(py, 3, Some(encoded.len() as u64))?;
+        self.write_internal(py, encoded)
+    }
+
+    fn write_bytes(&mut self, py: Python<'_>, bytes: &[u8]) -> PyResult<()> {
+        self.encode_length(py, 2, Some(bytes.len() as u64))?;
+        self.write_internal(py, bytes)
+    }
+
+    fn write_simple_value(&mut self, py: Python<'_>, value: u8) -> PyResult<()> {
+        if value < 24 {
+            self.write_byte(py, 0xe0 | value)
+        } else {
+            self.write_internal(py, &[0xf8, value])
+        }
+    }
+
+    fn write_float(&mut self, py: Python<'_>, value: f64) -> PyResult<()> {
+        if value.is_nan() {
+            self.write_internal(py, &[0xf9, 0x7e, 0x00])
+        } else if value.is_infinite() {
+            let middle = if value.is_sign_positive() { 0x7c } else { 0xfc };
+            self.write_internal(py, &[0xf9, middle, 0x00])
+        } else {
+            if self.canonical {
+                // Find the shortest form that did not lose precision with the cast
+                let value_32 = value as f32;
+                if value_32 as f64 == value {
+                    let value_16 = f16::from_f32(value_32);
+                    return if value_16.to_f32() == value_32 {
+                        self.write_byte(py, 0xf9)?;
+                        self.write_internal(py, &value_16.to_be_bytes())
+                    } else {
+                        self.write_byte(py, 0xfa)?;
+                        self.write_internal(py, &value_32.to_be_bytes())
+                    };
+                }
+            }
+            self.write_byte(py, 0xfb)?;
+            self.write_internal(py, &value.to_be_bytes())
+        }
+    }
+
+    fn encode_value_internal(
+        enc: &mut EncoderBorrow<'_, '_>,
+        obj: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let py = obj.py();
+
+        // Look up the Python type object of the object to be encoded in the encoders mapping
+        if let Some(encoders) = enc.get().encoders.as_ref().map(|e| e.clone_ref(py)) {
+            let slf = enc.release();
+            match encoders.bind(py).get_item(obj.get_type()) {
+                Ok(encoder) => return encoder.call1((slf, obj)).map(|_| ()),
+                Err(e) if e.is_instance_of::<PyLookupError>(py) => {}
+                Err(e) => return Err(e),
+            }
+        }
+
+        // If no encoder callback was found, check for special types. The most common types are
+        // handled here without releasing the borrow, as checking for them doesn't run Python
+        // code. Exact lists and tuples are checked before mappings, as the mapping check falls
+        // back to a slow isinstance() check against collections.abc.Mapping for non-dicts.
+        if let Ok(obj) = obj.cast::<PyBytes>() {
+            Self::encode_bytes_internal(enc, obj)
+        } else if let Ok(obj) = obj.cast::<PyString>() {
+            Self::encode_string_internal(enc, obj)
+        } else if let Ok(obj) = obj.cast::<PyBool>() {
+            enc.get()
+                .write_byte(py, if obj.is_true() { b'\xf5' } else { b'\xf4' })
+        } else if let Ok(obj) = obj.cast::<PyInt>() {
+            Self::encode_int_internal(enc, obj)
+        } else if let Ok(obj) = obj.cast::<PyFloat>() {
+            enc.get().write_float(py, obj.value())
+        } else if obj.is_none() {
+            enc.get().write_byte(py, b'\xf6')
+        } else if obj.is_exact_instance_of::<UndefinedType>() {
+            enc.get().write_byte(py, b'\xf7')
+        } else if obj.is_exact_instance_of::<PyList>() || obj.is_exact_instance_of::<PyTuple>() {
+            Self::encode_array_internal(enc, obj.cast::<PySequence>()?)
+        } else if let Ok(dict) = obj.cast::<PyDict>() {
+            Self::encode_map_internal(enc, dict.as_mapping())
+        } else {
+            Self::encode_value_slow(enc.release(), obj)
+        }
+    }
+
+    /// Encode a value of a less common type.
+    ///
+    /// The encoder must not be borrowed when calling this, as checking for these types may run
+    /// Python code. If all else fails, fall back to the default encoder callback, if one was
+    /// provided. Otherwise, raise CBOREncoderError.
+    fn encode_value_slow(slf: &Bound<'_, Self>, obj: &Bound<'_, PyAny>) -> PyResult<()> {
+        let py = slf.py();
+        if let Ok(obj) = obj.cast::<PyComplex>() {
+            Self::encode_complex(slf, obj)
+        } else if let Ok(obj) = obj.cast::<PyByteArray>() {
+            Self::encode_bytearray(slf, obj)
+        } else if let Ok(map) = obj.cast::<PyMapping>() {
+            Self::encode_map_internal(&mut EncoderBorrow::new(slf), map)
+        } else if let Ok(sequence) = obj.cast::<PySequence>() {
+            Self::encode_array_internal(&mut EncoderBorrow::new(slf), sequence)
+        } else if let Ok(sequence) = obj.cast::<PySet>() {
+            Self::encode_set(slf, sequence)
+        } else if let Ok(sequence) = obj.cast::<PyFrozenSet>() {
+            Self::encode_frozenset(slf, sequence)
+        } else if let Ok(simple_value) = obj.cast::<CBORSimpleValue>() {
+            slf.borrow_mut()
+                .write_simple_value(py, simple_value.get().0)
+        } else if let Ok(tag) = obj.cast::<CBORTag>() {
+            // Register tags in the shared containers registry so that self-referential tags,
+            // which the decoder can construct via tags 28 and 29, are emitted as shared
+            // references when value sharing is enabled, and detected as cyclic when it is
+            // disabled
+            let py = obj.py();
+            let tag = tag.borrow();
+            let (tag_num, tag_value) = (tag.tag, tag.value.clone_ref(py));
+            drop(tag);
+            Self::encode_shared(slf, obj, || {
+                Self::encode_semantic(slf, tag_num, tag_value.bind(py))
+            })
+        } else {
+            let obj_type = obj.get_type();
+            let stdlib_encoders =
+                STDLIB_ENCODERS.get_or_try_init(py, || -> PyResult<EncoderLookupVec> {
+                    Ok(vec![
+                        (
+                            py.import("datetime")?
+                                .getattr("datetime")?
+                                .cast_into()?
+                                .unbind(),
+                            CBOREncoder::encode_datetime,
+                        ),
+                        (
+                            py.import("datetime")?
+                                .getattr("date")?
+                                .cast_into()?
+                                .unbind(),
+                            CBOREncoder::encode_date,
+                        ),
+                        (
+                            py.import("decimal")?
+                                .getattr("Decimal")?
+                                .cast_into()?
+                                .unbind(),
+                            CBOREncoder::encode_decimal,
+                        ),
+                        (
+                            py.import("fractions")?
+                                .getattr("Fraction")?
+                                .cast_into()?
+                                .unbind(),
+                            CBOREncoder::encode_rational,
+                        ),
+                        (
+                            py.import("uuid")?.getattr("UUID")?.cast_into()?.unbind(),
+                            CBOREncoder::encode_uuid,
+                        ),
+                        (
+                            py.import("re")?.getattr("Pattern")?.cast_into()?.unbind(),
+                            CBOREncoder::encode_regexp,
+                        ),
+                        (
+                            py.import("ipaddress")?
+                                .getattr("IPv4Address")?
+                                .cast_into()?
+                                .unbind(),
+                            CBOREncoder::encode_ipv4_address,
+                        ),
+                        (
+                            py.import("ipaddress")?
+                                .getattr("IPv4Network")?
+                                .cast_into()?
+                                .unbind(),
+                            CBOREncoder::encode_ipv4_network,
+                        ),
+                        (
+                            py.import("ipaddress")?
+                                .getattr("IPv4Interface")?
+                                .cast_into()?
+                                .unbind(),
+                            CBOREncoder::encode_ipv4_interface,
+                        ),
+                        (
+                            py.import("ipaddress")?
+                                .getattr("IPv6Address")?
+                                .cast_into()?
+                                .unbind(),
+                            CBOREncoder::encode_ipv6_address,
+                        ),
+                        (
+                            py.import("ipaddress")?
+                                .getattr("IPv6Network")?
+                                .cast_into()?
+                                .unbind(),
+                            CBOREncoder::encode_ipv6_network,
+                        ),
+                        (
+                            py.import("ipaddress")?
+                                .getattr("IPv6Interface")?
+                                .cast_into()?
+                                .unbind(),
+                            CBOREncoder::encode_ipv6_interface,
+                        ),
+                        (
+                            py.import("email.mime.text")?
+                                .getattr("MIMEText")?
+                                .cast_into()?
+                                .unbind(),
+                            CBOREncoder::encode_mime,
+                        ),
+                    ])
+                })?;
+            for (pytype, callback) in stdlib_encoders {
+                if obj_type.is(pytype) {
+                    return callback(slf, obj);
+                }
+            }
+
+            let default = slf.borrow().default.as_ref().map(|d| d.clone_ref(py));
+            if let Some(default) = default {
+                default.call1(py, (slf, obj)).map(|_| ())
+            } else {
+                Err(CBOREncodeError::new_err(format!(
+                    "cannot encode type {obj_type}"
+                )))
+            }
+        }
+    }
+
+    fn encode_string_internal(
+        enc: &mut EncoderBorrow<'_, '_>,
+        obj: &Bound<'_, PyString>,
+    ) -> PyResult<()> {
+        // If string referencing is enabled, check if this string already has an index,
+        // and emit a string reference instead if it does
+        if enc.get().string_referencing && Self::maybe_stringref(enc.release(), obj)? {
+            return Ok(());
+        }
+        enc.get().write_string(obj.py(), obj.to_str()?)
+    }
+
+    fn encode_bytes_internal(
+        enc: &mut EncoderBorrow<'_, '_>,
+        obj: &Bound<'_, PyBytes>,
+    ) -> PyResult<()> {
+        // If string referencing is enabled, check if this string already has an index,
+        // and emit a string reference instead if it does
+        if enc.get().string_referencing && Self::maybe_stringref(enc.release(), obj)? {
+            return Ok(());
+        }
+        enc.get().write_bytes(obj.py(), obj.as_bytes())
+    }
+
+    fn encode_int_internal(
+        enc: &mut EncoderBorrow<'_, '_>,
+        obj: &Bound<'_, PyInt>,
+    ) -> PyResult<()> {
+        let py = obj.py();
+        if let Ok(value) = obj.extract::<u64>() {
+            enc.get().encode_length(py, 0, Some(value))
+        } else if let Ok(value) = obj.extract::<i64>() {
+            // Negative integers within 64-bit range; encodes -value - 1
+            enc.get().encode_length(py, 1, Some((!value) as u64))
+        } else {
+            Self::encode_bigint(enc.release(), obj)
+        }
+    }
+
+    /// Encode an integer that does not fit in a 64-bit integer.
+    fn encode_bigint(slf: &Bound<'_, Self>, obj: &Bound<'_, PyInt>) -> PyResult<()> {
+        let py = slf.py();
+        if obj.ge(18446744073709551616_i128)? {
+            let (_, payload) = obj.extract::<BigInt>()?.to_bytes_be();
+            let py_payload = PyBytes::new(py, &payload);
+            Self::encode_semantic(slf, 2, py_payload.as_any())
+        } else if obj.lt(-18446744073709551616_i128)? {
+            let mut value = obj.extract::<BigInt>()?;
+            value = -value - 1;
+            let (_, payload) = value.to_bytes_be();
+            let py_payload = PyBytes::new(py, &payload);
+            Self::encode_semantic(slf, 3, py_payload.as_any())
+        } else if obj.ge(0)? {
+            let value: u64 = obj.extract()?;
+            slf.borrow_mut().encode_length(py, 0, Some(value))
+        } else {
+            let value = obj.add(1)?.abs()?.extract::<u64>()?;
+            slf.borrow_mut().encode_length(py, 1, Some(value))
+        }
+    }
+
+    fn encode_array_internal(
+        enc: &mut EncoderBorrow<'_, '_>,
+        obj: &Bound<'_, PySequence>,
+    ) -> PyResult<()> {
+        let indefinite = enc.get().indefinite_containers;
+        if let Ok(list) = obj.cast_exact::<PyList>() {
+            let length = (!indefinite).then(|| list.len());
+            Self::encode_container(enc, obj, 4, length, |enc| {
+                for value in list.iter() {
+                    Self::encode_value_internal(enc, &value)?;
+                }
+                Ok(())
+            })
+        } else if let Ok(tuple) = obj.cast_exact::<PyTuple>() {
+            let length = (!indefinite).then(|| tuple.len());
+            Self::encode_container(enc, obj, 4, length, |enc| {
+                for value in tuple.iter() {
+                    Self::encode_value_internal(enc, &value)?;
+                }
+                Ok(())
+            })
+        } else {
+            // Other sequence types may run Python code when calculating their length or when
+            // iterating over them
+            let length = if indefinite {
+                None
+            } else {
+                enc.release();
+                Some(obj.len()?)
+            };
+            Self::encode_container(enc, obj, 4, length, |enc| {
+                enc.release();
+                for value in obj.try_iter()? {
+                    Self::encode_value_internal(enc, &value?)?;
+                    enc.release();
+                }
+                Ok(())
+            })
+        }
+    }
+
+    fn encode_map_internal(
+        enc: &mut EncoderBorrow<'_, '_>,
+        obj: &Bound<'_, PyMapping>,
+    ) -> PyResult<()> {
+        let py = obj.py();
+        let this = enc.get();
+        let canonical = this.canonical;
+        let length = if this.indefinite_containers {
+            None
+        } else if let Ok(dict) = obj.cast_exact::<PyDict>() {
+            Some(dict.len())
+        } else {
+            // The length of other mapping types may be calculated by Python code
+            enc.release();
+            Some(obj.len()?)
+        };
+        Self::encode_container(enc, obj, 5, length, |enc| {
+            if !canonical && let Ok(dict) = obj.cast::<PyDict>() {
+                // Fast path for plain dicts: iterate the dict natively without
+                // materializing .items()
+                for (key, value) in dict.iter() {
+                    Self::encode_value_internal(enc, &key)?;
+                    Self::encode_value_internal(enc, &value)?;
+                }
+                return Ok(());
+            }
+
+            // Getting the items of other mapping types, and sorting them, may run Python code
+            let slf = enc.release();
+            let mut iterator = obj.call_method0("items")?.try_iter()?;
+            if canonical {
+                // Reorder keys according to Canonical CBOR specification where they're sorted
+                // by the length of the CBOR encoded value first, and only then by the lexical order
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("key", slf.getattr("encode_sortable_item")?)?;
+                iterator = SORTED_FUNC
+                    .get(py)?
+                    .call((iterator,), Some(&kwargs))?
+                    .try_iter()?;
+            }
+            for item in iterator {
+                let (key, value): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
+                Self::encode_value_internal(enc, &key)?;
+                Self::encode_value_internal(enc, &value)?;
+                enc.release();
+            }
+            Ok(())
+        })
     }
 }
 
@@ -494,172 +974,7 @@ impl CBOREncoder {
     }
 
     fn encode_value(slf: &Bound<'_, Self>, obj: &Bound<'_, PyAny>) -> PyResult<()> {
-        // Look up the Python type object of the object to be encoded
-        let py = slf.py();
-        let this = slf.borrow();
-
-        if let Some(encoders) = &this.encoders {
-            match encoders.bind(py).get_item(obj.get_type()) {
-                Ok(encoder) => {
-                    drop(this);
-                    return encoder.call1((slf, obj)).map(|_| ());
-                }
-                Err(e) if e.is_instance_of::<PyLookupError>(py) => {}
-                Err(e) => return Err(e),
-            }
-        }
-
-        // Look up the type in the encoders dict, and if no encoder callback was found, check for
-        // special types. If all else fails, fall back to the default encoder callback, if one was
-        // provided. Otherwise, raise CBOREncoderError.
-        drop(this);
-        if let Ok(obj) = obj.cast::<PyBytes>() {
-            Self::encode_bytes(slf, obj)
-        } else if let Ok(obj) = obj.cast::<PyString>() {
-            Self::encode_string(slf, obj)
-        } else if let Ok(obj) = obj.cast::<PyBool>() {
-            Self::encode_bool(slf, obj)
-        } else if let Ok(obj) = obj.cast::<PyInt>() {
-            Self::encode_int(slf, obj)
-        } else if let Ok(obj) = obj.cast::<PyFloat>() {
-            Self::encode_float(slf, obj)
-        } else if let Ok(obj) = obj.cast::<PyComplex>() {
-            Self::encode_complex(slf, obj)
-        } else if let Ok(obj) = obj.cast::<PyByteArray>() {
-            Self::encode_bytearray(slf, obj)
-        } else if obj.is_none() {
-            Self::encode_none(slf)
-        } else if obj.is_exact_instance_of::<UndefinedType>() {
-            Self::encode_undefined(slf)
-        } else if let Ok(map) = obj.cast::<PyMapping>() {
-            Self::encode_map(slf, map)
-        } else if let Ok(sequence) = obj.cast::<PySequence>() {
-            Self::encode_array(slf, sequence)
-        } else if let Ok(sequence) = obj.cast::<PySet>() {
-            Self::encode_set(slf, sequence)
-        } else if let Ok(sequence) = obj.cast::<PyFrozenSet>() {
-            Self::encode_frozenset(slf, sequence)
-        } else if let Ok(simple_value) = obj.cast::<CBORSimpleValue>() {
-            Self::encode_simple_value(slf, simple_value)
-        } else if let Ok(tag) = obj.cast::<CBORTag>() {
-            // Register tags in the shared containers registry so that self-referential tags,
-            // which the decoder can construct via tags 28 and 29, are emitted as shared
-            // references when value sharing is enabled, and detected as cyclic when it is
-            // disabled
-            let py = obj.py();
-            let tag = tag.borrow();
-            let (tag_num, tag_value) = (tag.tag, tag.value.clone_ref(py));
-            drop(tag);
-            Self::encode_shared(slf, obj, || {
-                Self::encode_semantic(slf, tag_num, tag_value.bind(py))
-            })
-        } else {
-            let obj_type = obj.get_type();
-            let stdlib_encoders =
-                STDLIB_ENCODERS.get_or_try_init(py, || -> PyResult<EncoderLookupVec> {
-                    Ok(vec![
-                        (
-                            py.import("datetime")?
-                                .getattr("datetime")?
-                                .cast_into()?
-                                .unbind(),
-                            CBOREncoder::encode_datetime,
-                        ),
-                        (
-                            py.import("datetime")?
-                                .getattr("date")?
-                                .cast_into()?
-                                .unbind(),
-                            CBOREncoder::encode_date,
-                        ),
-                        (
-                            py.import("decimal")?
-                                .getattr("Decimal")?
-                                .cast_into()?
-                                .unbind(),
-                            CBOREncoder::encode_decimal,
-                        ),
-                        (
-                            py.import("fractions")?
-                                .getattr("Fraction")?
-                                .cast_into()?
-                                .unbind(),
-                            CBOREncoder::encode_rational,
-                        ),
-                        (
-                            py.import("uuid")?.getattr("UUID")?.cast_into()?.unbind(),
-                            CBOREncoder::encode_uuid,
-                        ),
-                        (
-                            py.import("re")?.getattr("Pattern")?.cast_into()?.unbind(),
-                            CBOREncoder::encode_regexp,
-                        ),
-                        (
-                            py.import("ipaddress")?
-                                .getattr("IPv4Address")?
-                                .cast_into()?
-                                .unbind(),
-                            CBOREncoder::encode_ipv4_address,
-                        ),
-                        (
-                            py.import("ipaddress")?
-                                .getattr("IPv4Network")?
-                                .cast_into()?
-                                .unbind(),
-                            CBOREncoder::encode_ipv4_network,
-                        ),
-                        (
-                            py.import("ipaddress")?
-                                .getattr("IPv4Interface")?
-                                .cast_into()?
-                                .unbind(),
-                            CBOREncoder::encode_ipv4_interface,
-                        ),
-                        (
-                            py.import("ipaddress")?
-                                .getattr("IPv6Address")?
-                                .cast_into()?
-                                .unbind(),
-                            CBOREncoder::encode_ipv6_address,
-                        ),
-                        (
-                            py.import("ipaddress")?
-                                .getattr("IPv6Network")?
-                                .cast_into()?
-                                .unbind(),
-                            CBOREncoder::encode_ipv6_network,
-                        ),
-                        (
-                            py.import("ipaddress")?
-                                .getattr("IPv6Interface")?
-                                .cast_into()?
-                                .unbind(),
-                            CBOREncoder::encode_ipv6_interface,
-                        ),
-                        (
-                            py.import("email.mime.text")?
-                                .getattr("MIMEText")?
-                                .cast_into()?
-                                .unbind(),
-                            CBOREncoder::encode_mime,
-                        ),
-                    ])
-                })?;
-            for (pytype, callback) in stdlib_encoders {
-                if obj_type.is(pytype) {
-                    return callback(slf, obj);
-                }
-            }
-
-            let default = slf.borrow().default.as_ref().map(|d| d.clone_ref(py));
-            if let Some(default) = default {
-                default.call1(py, (slf, obj)).map(|_| ())
-            } else {
-                Err(CBOREncodeError::new_err(format!(
-                    "cannot encode type {obj_type}"
-                )))
-            }
-        }
+        Self::encode_value_internal(&mut EncoderBorrow::new(slf), obj)
     }
 
     /// Encode the given object using CBOR.
@@ -806,35 +1121,11 @@ impl CBOREncoder {
     }
 
     fn encode_string(slf: &Bound<'_, Self>, obj: &Bound<'_, PyString>) -> PyResult<()> {
-        let py = slf.py();
-        let string_referencing = slf.borrow().string_referencing;
-
-        // If string referencing is enabled, check if this string already has an index,
-        // and emit a string reference instead if it does
-        if string_referencing && Self::maybe_stringref(slf, obj)? {
-            return Ok(());
-        }
-
-        let mut this = slf.borrow_mut();
-        let encoded = obj.to_str()?.as_bytes();
-        this.encode_length(py, 3, Some(encoded.len() as u64))?;
-        this.write_internal(py, encoded)
+        Self::encode_string_internal(&mut EncoderBorrow::new(slf), obj)
     }
 
     fn encode_bytes(slf: &Bound<'_, Self>, obj: &Bound<'_, PyBytes>) -> PyResult<()> {
-        let py = slf.py();
-        let string_referencing = slf.borrow().string_referencing;
-
-        // If string referencing is enabled, check if this string already has an index,
-        // and emit a string reference instead if it does
-        if string_referencing && Self::maybe_stringref(slf, obj)? {
-            return Ok(());
-        }
-
-        let mut this = slf.borrow_mut();
-        let bytes = obj.as_bytes();
-        this.encode_length(py, 2, Some(bytes.len() as u64))?;
-        this.write_internal(py, bytes)
+        Self::encode_bytes_internal(&mut EncoderBorrow::new(slf), obj)
     }
 
     fn encode_bytearray(slf: &Bound<'_, Self>, obj: &Bound<'_, PyByteArray>) -> PyResult<()> {
@@ -848,86 +1139,15 @@ impl CBOREncoder {
             return Ok(());
         }
 
-        let mut this = slf.borrow_mut();
-        this.encode_length(py, 2, Some(bytes.len() as u64))?;
-        this.write_internal(py, &bytes)
+        slf.borrow_mut().write_bytes(py, &bytes)
     }
 
     fn encode_array(slf: &Bound<'_, Self>, obj: &Bound<'_, PySequence>) -> PyResult<()> {
-        Self::encode_container(slf, obj, || {
-            let indefinite_containers = slf.borrow().indefinite_containers;
-            slf.borrow_mut().encode_length(
-                slf.py(),
-                4,
-                if !indefinite_containers {
-                    Some(obj.len()? as u64)
-                } else {
-                    None
-                },
-            )?;
-
-            for value in obj.try_iter()? {
-                Self::encode_value(slf, &value?)?;
-            }
-
-            if indefinite_containers {
-                Self::encode_break(slf)?;
-            }
-            Ok(())
-        })
+        Self::encode_array_internal(&mut EncoderBorrow::new(slf), obj)
     }
 
     fn encode_map(slf: &Bound<'_, Self>, obj: &Bound<'_, PyMapping>) -> PyResult<()> {
-        Self::encode_container(slf, obj, || {
-            let py = slf.py();
-            let indefinite_containers = slf.borrow().indefinite_containers;
-            slf.borrow_mut().encode_length(
-                py,
-                5,
-                if !indefinite_containers {
-                    Some(obj.len()? as u64)
-                } else {
-                    None
-                },
-            )?;
-
-            if !slf.borrow().canonical {
-                if let Ok(dict) = obj.cast::<PyDict>() {
-                    // Fast path for plain dicts: iterate the dict natively without
-                    // materializing .items()
-                    for (key, value) in dict.iter() {
-                        Self::encode_value(slf, &key)?;
-                        Self::encode_value(slf, &value)?;
-                    }
-                    if indefinite_containers {
-                        Self::encode_break(slf)?
-                    }
-                    return Ok(());
-                }
-            }
-
-            let mut iterator = obj.call_method0("items")?.try_iter()?;
-            if slf.borrow().canonical {
-                // Reorder keys according to Canonical CBOR specification where they're sorted
-                // by the length of the CBOR encoded value first, and only then by the lexical order
-                let kwargs = PyDict::new(py);
-                kwargs.set_item("key", slf.getattr("encode_sortable_item")?)?;
-                iterator = SORTED_FUNC
-                    .get(py)?
-                    .call((iterator,), Some(&kwargs))?
-                    .try_iter()?;
-            }
-            for item in iterator {
-                let (key, value): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
-                Self::encode_value(slf, &key)?;
-                Self::encode_value(slf, &value)?;
-            }
-
-            if indefinite_containers {
-                Self::encode_break(slf)?
-            }
-            Ok(())
-        })
+        Self::encode_map_internal(&mut EncoderBorrow::new(slf), obj)
     }
 
     fn encode_break(slf: &Bound<'_, Self>) -> PyResult<()> {
@@ -936,29 +1156,7 @@ impl CBOREncoder {
     }
 
     fn encode_int(slf: &Bound<'_, Self>, obj: &Bound<'_, PyInt>) -> PyResult<()> {
-        let py = slf.py();
-        if let Ok(value) = obj.extract::<u64>() {
-            slf.borrow_mut().encode_length(py, 0, Some(value))
-        } else if let Ok(value) = obj.extract::<i64>() {
-            // Negative integers within 64-bit range; encodes -value - 1
-            slf.borrow_mut().encode_length(py, 1, Some((!value) as u64))
-        } else if obj.ge(18446744073709551616_i128)? {
-            let (_, payload) = obj.extract::<BigInt>()?.to_bytes_be();
-            let py_payload = PyBytes::new(py, &payload);
-            Self::encode_semantic(slf, 2, py_payload.as_any())
-        } else if obj.lt(-18446744073709551616_i128)? {
-            let mut value = obj.extract::<BigInt>()?;
-            value = -value - 1;
-            let (_, payload) = value.to_bytes_be();
-            let py_payload = PyBytes::new(py, &payload);
-            Self::encode_semantic(slf, 3, py_payload.as_any())
-        } else if obj.ge(0)? {
-            let value: u64 = obj.extract()?;
-            slf.borrow_mut().encode_length(py, 0, Some(value))
-        } else {
-            let value = obj.add(1)?.abs()?.extract::<u64>()?;
-            slf.borrow_mut().encode_length(py, 1, Some(value))
-        }
+        Self::encode_int_internal(&mut EncoderBorrow::new(slf), obj)
     }
 
     fn encode_bool(slf: &Bound<'_, Self>, obj: &Bound<'_, PyBool>) -> PyResult<()> {
@@ -1240,41 +1438,11 @@ impl CBOREncoder {
         slf: &Bound<'_, Self>,
         obj: &Bound<'_, CBORSimpleValue>,
     ) -> PyResult<()> {
-        let py = slf.py();
-        let value = obj.get().0;
-        if value < 24 {
-            slf.borrow_mut().write_byte(py, 0xe0 | value)
-        } else {
-            slf.borrow_mut().write_internal(py, &[0xf8, value])
-        }
+        slf.borrow_mut().write_simple_value(slf.py(), obj.get().0)
     }
 
     fn encode_float(slf: &Bound<'_, Self>, obj: &Bound<'_, PyFloat>) -> PyResult<()> {
-        let py = slf.py();
-        let value = obj.extract::<f64>()?;
-        if value.is_nan() {
-            slf.borrow_mut().write_internal(py, &[0xf9, 0x7e, 0x00])
-        } else if value.is_infinite() {
-            let middle = if value.is_sign_positive() { 0x7c } else { 0xfc };
-            slf.borrow_mut().write_internal(py, &[0xf9, middle, 0x00])
-        } else {
-            if slf.borrow().canonical {
-                // Find the shortest form that did not lose precision with the cast
-                let value_32 = value as f32;
-                if value_32 as f64 == value {
-                    let value_16 = f16::from_f32(value_32);
-                    return if value_16.to_f32() == value_32 {
-                        slf.borrow_mut().write_byte(py, 0xf9)?;
-                        slf.borrow_mut().write_internal(py, &value_16.to_be_bytes())
-                    } else {
-                        slf.borrow_mut().write_byte(py, 0xfa)?;
-                        slf.borrow_mut().write_internal(py, &value_32.to_be_bytes())
-                    };
-                }
-            }
-            slf.borrow_mut().write_byte(py, 0xfb)?;
-            slf.borrow_mut().write_internal(py, &value.to_be_bytes())
-        }
+        slf.borrow_mut().write_float(slf.py(), obj.value())
     }
 
     fn encode_complex(slf: &Bound<'_, Self>, obj: &Bound<'_, PyComplex>) -> PyResult<()> {

@@ -7,6 +7,11 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
 
 **UNRELEASED**
 
+- Dropped support for Python 3.10
+- Added binary wheels for the ppc64le, s390x and armv7l architectures on Linux (except for
+  musllinux on s390x and armv7l)
+- Improved encoder performance by reducing the per-value overhead
+- Improved decoder performance, particularly when decoding strings and maps
 - Fixed the decoder accepting a non-integer numerator or denominator in a rational number (tag 30)
   (`#379 <https://github.com/agronholm/cbor2/pull/379>`_; PR by @amirulian)
 
