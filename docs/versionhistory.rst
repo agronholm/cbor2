@@ -12,6 +12,7 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
   musllinux on s390x and armv7l)
 - Improved encoder performance by reducing the per-value overhead
 - Improved decoder performance, particularly when decoding strings and maps
+- Fixed sets not being shared when value sharing is enabled, a regression from 5.x
 - Fixed the decoder accepting a non-integer numerator or denominator in a rational number (tag 30)
   (`#379 <https://github.com/agronholm/cbor2/pull/379>`_; PR by @amirulian)
 

@@ -533,6 +533,17 @@ def test_not_cyclic_same_object(value_sharing: bool, expected: str) -> None:
     assert dumps(b, value_sharing=value_sharing) == unhexlify(expected)
 
 
+@pytest.mark.parametrize("canonical", [False, True])
+def test_value_sharing_same_set(canonical: bool) -> None:
+    """Test that a set included twice is encoded once, and is the same object after decoding."""
+    value = {1}
+    encoded = dumps([value, value], value_sharing=True, canonical=canonical)
+    assert encoded == unhexlify("d81c82d81cd901028101d81d01")
+    decoded = loads(encoded)
+    assert decoded == [value, value]
+    assert decoded[0] is decoded[1]
+
+
 def test_unsupported_type() -> None:
     with pytest.raises(CBOREncodeError, match=r"cannot encode type <class 'function'>"):
         dumps(lambda: None)
