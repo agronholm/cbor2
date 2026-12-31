@@ -110,6 +110,12 @@ it possible to serialize such cyclic references, but value sharing has to be ena
     whether you want to enable it. It also causes some line overhead, as all potentially shareable
     values must be tagged as such.
 
+.. warning:: The decoder supports shared values by default. As a small input can use nested shared
+    references to describe an exponentially large object, pass ``value_sharing=False`` to
+    :func:`load`/:func:`loads` when decoding untrusted input. This makes the decoder raise
+    :exc:`CBORDecodeError` if it encounters a shared reference. Values that are only marked as
+    shareable, but never referenced, are still accepted.
+
 String references
 -----------------
 
@@ -164,6 +170,12 @@ Tag   Semantics                                Python type(s)
 
 Any unsupported semantic tags encountered by the decoder will be decoded as :class:`CBORTag`
 objects.
+
+The mantissa of a decimal fraction (tag 4) and both the exponent and the mantissa of a bigfloat
+(tag 5) are subject to Python's integer string conversion length limit (see
+:func:`sys.set_int_max_str_digits`). Decoding a longer integer raises :exc:`CBORDecodeError`.
+The encoder has no such limit, so it can encode a :class:`~decimal.Decimal` that the decoder
+refuses with the default settings.
 
 Encoder support for built-in CBOR types
 ---------------------------------------

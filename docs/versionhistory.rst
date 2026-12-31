@@ -5,15 +5,35 @@ Version history
 
 This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
 
-**UNRELEASED**
+**6.4.0**
 
 - Dropped support for Python 3.10
 - Added binary wheels for the ppc64le, s390x and armv7l architectures on Linux (except for
   musllinux on s390x and armv7l)
+- Added the ``value_sharing`` parameter to :class:`CBORDecoder`, :func:`load` and :func:`loads`
+  which, when disabled, rejects shared references (tag 29) in order to prevent denial-of-service
+  attacks via nested shared references that expand exponentially
+  (`GHSA-99m7-8jhv-5j97 <https://github.com/agronholm/cbor2/security/advisories/GHSA-99m7-8jhv-5j97>`_)
 - Improved encoder performance by reducing the per-value overhead
 - Improved decoder performance, particularly when decoding strings and maps
 - Fixed the decoder accepting a non-integer numerator or denominator in a rational number (tag 30)
   (`#379 <https://github.com/agronholm/cbor2/pull/379>`_; PR by @amirulian)
+- Fixed quadratic decoding time for a decimal fraction (tag 4) or a bigfloat (tag 5) with a very
+  large mantissa or exponent; an integer longer than Python's integer string conversion length
+  limit (:func:`sys.get_int_max_str_digits`) now raises ``CBORDecodeError``
+  (`GHSA-rhh2-gg8m-rp6j <https://github.com/agronholm/cbor2/security/advisories/GHSA-rhh2-gg8m-rp6j>`_;
+  PR by @joszamama)
+- Fixed the encoder emitting an empty set or frozenset as a reference to an unrelated empty tuple
+  when value sharing is enabled, producing output that could not be decoded
+  (`#383 <https://github.com/agronholm/cbor2/pull/383>`_; PR by @marco8154)
+- Fixed sets not being shared when value sharing is enabled, a regression from 5.x
+  (`#397 <https://github.com/agronholm/cbor2/pull/397>`_; PR by @ruyasoft-dev)
+- Fixed the command line tool crashing on decoded sets nested in tags or other sets,
+  complex numbers, IP interfaces and MIME messages
+  (`#393 <https://github.com/agronholm/cbor2/pull/393>`_; PR by @fernandogzp)
+- Fixed the decoder including the ``repr()`` of arbitrarily large decoded containers in the errors
+  raised for duplicate map keys, UUIDs (tag 37) and IP networks (tag 261)
+  (`GHSA-99m7-8jhv-5j97 <https://github.com/agronholm/cbor2/security/advisories/GHSA-99m7-8jhv-5j97>`_)
 - Fixed the decoder reporting a premature end of stream when a raw file-like object returned
   fewer bytes than requested without being at EOF, instead of continuing to read
   (`#396 <https://github.com/agronholm/cbor2/pull/396>`_; PR by @nxn3232-svg)
