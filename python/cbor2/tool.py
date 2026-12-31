@@ -43,7 +43,7 @@ JSONValue: TypeAlias = "str | float | bool | None | list[JSONValue] | dict[str, 
 default_encoders: dict[type, Callable[[Any], Any]] = {
     bytes: lambda x: x.decode(encoding="utf-8", errors="backslashreplace"),
     decimal.Decimal: str,
-    frozendict: lambda x: str(dict(x)),
+    frozendict: lambda x: key_to_str(dict(x)),
     CBORSimpleValue: lambda x: f"cbor_simple:{x.value:d}",
     type(undefined): lambda x: "cbor:undef",
     date: lambda x: x.isoformat(),
