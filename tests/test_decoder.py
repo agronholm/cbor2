@@ -12,7 +12,7 @@ from decimal import Decimal
 from email.message import Message
 from fractions import Fraction
 from inspect import signature
-from io import BytesIO
+from io import BytesIO, RawIOBase
 from ipaddress import (
     IPv4Address,
     IPv4Interface,
@@ -352,7 +352,7 @@ def test_read() -> None:
 def test_short_reads_from_fp() -> None:
     # A raw file-like object may return fewer bytes than requested without being
     # at EOF; the decoder must keep reading instead of reporting a premature EOF
-    class ShortReadStream:
+    class ShortReadStream(RawIOBase):
         def __init__(self, data: bytes) -> None:
             self._buffer = BytesIO(data)
 
