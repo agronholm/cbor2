@@ -8,7 +8,7 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
 **UNRELEASED**
 
 - Fixed the command line tool writing maps inside tagged values as strings instead of JSON objects
-  (PR by @Nafay-0)
+  (_; PR by @Nafay-0)
 
 **6.4.0**
 
