@@ -27,7 +27,7 @@ from ipaddress import (
 from pathlib import Path
 from socket import socketpair
 from time import perf_counter
-from typing import Any, NoReturn
+from typing import IO, Any, NoReturn, cast
 from uuid import UUID
 
 import pytest
@@ -366,10 +366,10 @@ def test_short_reads_from_fp() -> None:
             return self._buffer.read(min(amount, 1))
 
     data = {"hello": "world", "n": 123456}
-    assert load(ShortReadStream(dumps(data))) == data
+    assert load(cast("IO[bytes]", ShortReadStream(dumps(data)))) == data
 
     with pytest.raises(CBORDecodeEOF):
-        load(ShortReadStream(dumps(data)[:5]))
+        load(cast("IO[bytes]", ShortReadStream(dumps(data)[:5])))
 
 
 @pytest.mark.skipif(sys.platform == "emscripten", reason="Sockets are not available on Emscripten")
