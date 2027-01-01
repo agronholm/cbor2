@@ -237,8 +237,18 @@ def main() -> None:
         outfile = options.outfile
         closefd = True
 
-    ignore_s = options.tag_ignore.split(",")
-    droptags = {int(n) for n in ignore_s if (len(n) and n[0].isdigit())}
+    droptags = set()
+    for entry in options.tag_ignore.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        try:
+            tag = int(entry)
+        except ValueError:
+            parser.error(f"invalid tag number in --tag-ignore: {entry!r}")
+        if tag < 0:
+            parser.error(f"invalid tag number in --tag-ignore: {entry!r}")
+        droptags.add(tag)
     my_hook = partial(tag_hook, ignore_tags=droptags)
 
     with open(

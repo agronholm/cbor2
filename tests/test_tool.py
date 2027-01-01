@@ -247,3 +247,26 @@ def test_decoded_types_without_json_equivalent() -> None:
     assert json.dumps(value, cls=cbor2.tool.DefaultEncoder) == (
         r'[[1], "(1+2j)", "192.168.0.1/24", "2001:db8::1/64", "\nhi"]'
     )
+
+
+def test_ignore_tag_with_spaces(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+    out_path = tmp_path / "outfile"
+    argv = ["-o", str(out_path), "-i", "6000, 6001"]
+    # Tag 6000 wrapping tag 6001 wrapping "Hello"
+    inbuf = TextIOWrapper(BytesIO(binascii.unhexlify("D91770D917716548656C6C6F")))
+    with monkeypatch.context() as m:
+        m.setattr("sys.argv", [""] + argv)
+        m.setattr("sys.stdin", inbuf)
+        cbor2.tool.main()
+        assert out_path.read_text() == '"Hello"\n'
+
+
+@pytest.mark.parametrize("value", ["24a", "-1", "abc"])
+def test_ignore_tag_invalid(
+    monkeypatch: MonkeyPatch, tmp_path: Path, value: str
+) -> None:
+    argv = ["-o", str(tmp_path / "outfile"), "-i", value]
+    with monkeypatch.context() as m:
+        m.setattr("sys.argv", [""] + argv)
+        with pytest.raises(SystemExit):
+            cbor2.tool.main()
