@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from pytest import MonkeyPatch
 
+import cbor2
 import cbor2.tool
 
 
@@ -24,6 +25,17 @@ import cbor2.tool
 )
 def test_key_to_str(value: object, expected: object) -> None:
     assert cbor2.tool.key_to_str(value) == expected
+
+
+def test_tagged_map(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+    in_path = tmp_path / "input.cbor"
+    out_path = tmp_path / "output.json"
+    in_path.write_bytes(cbor2.dumps(cbor2.CBORTag(6000, {"name": "test", "items": [{"id": 1}]})))
+    monkeypatch.setattr("sys.argv", ["", "-o", str(out_path), str(in_path)])
+    cbor2.tool.main()
+    assert json.loads(out_path.read_text()) == {
+        "CBORTag:6000": {"name": "test", "items": [{"id": 1}]}
+    }
 
 
 def test_default() -> None:
