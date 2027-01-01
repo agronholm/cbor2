@@ -26,6 +26,12 @@ def test_key_to_str(value: object, expected: object) -> None:
     assert cbor2.tool.key_to_str(value) == expected
 
 
+@pytest.mark.parametrize("value", [{b"a": 1, "a": 2}, {1: "x", "1": "y"}])
+def test_key_to_str_collision(value: dict[object, object]) -> None:
+    with pytest.raises(ValueError, match="Duplicate JSON object key"):
+        cbor2.tool.key_to_str(value)
+
+
 def test_default() -> None:
     with pytest.raises(TypeError):
         json.dumps(BytesIO(b""), cls=cbor2.tool.DefaultEncoder)
