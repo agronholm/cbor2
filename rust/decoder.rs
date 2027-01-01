@@ -580,11 +580,30 @@ impl CBORDecoder {
         };
         let bytes_to_read = minimum_amount.max(read_size);
         let num_read_bytes = if let Some(read) = self.read_method.as_ref() {
-            let bytes_from_fp: Bound<PyBytes> =
-                read.bind(py).call1((&bytes_to_read,))?.cast_into()?;
-            let num_read_bytes = bytes_from_fp.len()?;
+            let read = read.bind(py);
+            let mut chunk: Bound<PyBytes> = read.call1((bytes_to_read,))?.cast_into()?;
+            let mut num_read_bytes = chunk.len()?;
             if num_read_bytes >= minimum_amount {
-                return Ok((bytes_from_fp, num_read_bytes));
+                return Ok((chunk, num_read_bytes));
+            }
+
+            // Raw streams may return fewer bytes than requested before EOF, so keep reading until
+            // there's enough data, or an empty read signals the actual end of the stream
+            let bytes = PyBytes::new_with_writer(py, minimum_amount.min(65536), |writer| {
+                while !chunk.as_bytes().is_empty() {
+                    writer.write_all(chunk.as_bytes())?;
+                    if num_read_bytes >= minimum_amount {
+                        break;
+                    }
+                    chunk = read
+                        .call1((minimum_amount - num_read_bytes,))?
+                        .cast_into()?;
+                    num_read_bytes += chunk.len()?;
+                }
+                Ok(())
+            })?;
+            if num_read_bytes >= minimum_amount {
+                return Ok((bytes, num_read_bytes));
             }
             num_read_bytes
         } else {

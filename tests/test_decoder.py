@@ -12,7 +12,7 @@ from decimal import Decimal
 from email.message import Message
 from fractions import Fraction
 from inspect import signature
-from io import BytesIO
+from io import BytesIO, RawIOBase
 from ipaddress import (
     IPv4Address,
     IPv4Interface,
@@ -27,7 +27,7 @@ from ipaddress import (
 from pathlib import Path
 from socket import socketpair
 from time import perf_counter
-from typing import Any, NoReturn
+from typing import IO, Any, NoReturn, cast
 from uuid import UUID
 
 import pytest
@@ -347,6 +347,29 @@ def test_read() -> None:
 
         with pytest.raises(CBORDecodeError):
             decoder.read(10)
+
+
+def test_short_reads_from_fp() -> None:
+    # A raw file-like object may return fewer bytes than requested without being
+    # at EOF; the decoder must keep reading instead of reporting a premature EOF
+    class ShortReadStream(RawIOBase):
+        def __init__(self, data: bytes) -> None:
+            self._buffer = BytesIO(data)
+
+        def readable(self) -> bool:
+            return True
+
+        def seekable(self) -> bool:
+            return False
+
+        def read(self, amount: int = -1) -> bytes:
+            return self._buffer.read(min(amount, 1))
+
+    data = {"hello": "world", "n": 123456}
+    assert load(cast("IO[bytes]", ShortReadStream(dumps(data)))) == data
+
+    with pytest.raises(CBORDecodeEOF):
+        load(cast("IO[bytes]", ShortReadStream(dumps(data)[:5])))
 
 
 @pytest.mark.skipif(sys.platform == "emscripten", reason="Sockets are not available on Emscripten")
