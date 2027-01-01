@@ -144,7 +144,6 @@ def key_to_str(d: T, dict_ids: set[int] | None = None) -> str | list[Any] | dict
     return rval
 
 
-
 def _check_outfile_not_infile(infiles: list[str], outfile: str) -> None:
     if outfile == "-":
         return
