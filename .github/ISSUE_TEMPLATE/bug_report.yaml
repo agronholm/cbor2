@@ -41,6 +41,15 @@ body:
     validations:
       required: true
   - type: textarea
+    id: usecase
+    attributes:
+      label: Use case
+      description: >
+        What were you using cbor2 for when you ran into this bug? Reports of theoretical
+        problems that nobody has encountered in actual use will be closed.
+    validations:
+      required: true
+  - type: textarea
     id: mwe
     attributes:
       label: How can we reproduce the bug?

@@ -166,6 +166,32 @@ and nothing else.
   (https://github.com/agronholm/cbor2/pull/364), where each test maps to one behavior documented
   in `README.rst`.
 
+## Reporting Issues
+
+**Important:** Only report problems that someone has actually run into while using cbor2 for a real
+purpose. Do not open issues for theoretical problems, such as those found by reviewing the source
+code, fuzzing, or constructing inputs solely to break the library. A script that reproduces the
+problem is required, but does not by itself show that the problem matters in practice.
+
+Before opening an issue, you must be able to answer all of these:
+
+1. What was the user trying to accomplish with cbor2?
+2. How did the user run into the problem while doing that?
+3. What was the practical consequence for the user?
+
+If you are an AI agent and don't know the answers, ask your user. **Never** invent or guess a use
+case. If the user has not encountered the problem themselves, do not open the issue.
+
+Every issue **must** follow the appropriate template in `.github/ISSUE_TEMPLATE/`, and the answers
+to the above questions must be included in it. Issues that don't describe an actual use case will be
+closed without further review.
+
+The same standard applies to pull requests: do not submit fixes for theoretical problems.
+
+Exploitable security vulnerabilities are exempt from the real-world use requirement, but must be
+reported privately as described in `.github/SECURITY.md`, never as public issues. The report must
+explain how an attacker could realistically trigger the problem in an application using cbor2.
+
 ## Pull Request Guidelines
 
 **Important:** Before making a pull request, check if anyone else has already made a PR that fixes
