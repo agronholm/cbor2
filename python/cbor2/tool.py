@@ -132,6 +132,14 @@ def key_to_str(d: T, dict_ids: set[int] | None = None) -> str | list[Any] | dict
             k = f"cbor_simple:{k.value:d}"
         elif isinstance(k, (frozendict, frozenset, tuple)):
             k = str(k)
+        elif isinstance(k, int) and not isinstance(k, bool):
+            # JSON object keys are strings; convert now so that e.g. 1 and
+            # "1" are caught as a collision instead of emitting duplicate
+            # keys that JSON parsers silently collapse.
+            k = str(k)
+
+        if k in rval:
+            raise ValueError(f"Duplicate JSON object key after conversion: {k!r}")
 
         if isinstance(v, dict):
             rval[k] = key_to_str(v, dict_ids)
