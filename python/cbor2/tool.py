@@ -9,6 +9,7 @@ import fractions
 import io
 import ipaddress
 import json
+import os
 import re
 import sys
 import uuid
@@ -143,7 +144,26 @@ def key_to_str(d: T, dict_ids: set[int] | None = None) -> str | list[Any] | dict
     return rval
 
 
+def _check_outfile_not_infile(infiles: list[str], outfile: str) -> None:
+    if outfile == "-":
+        return
+
+    for path in infiles:
+        if path == "-":
+            continue
+
+        try:
+            same_file = os.path.samefile(path, outfile)
+        except OSError:
+            same_file = os.path.abspath(path) == os.path.abspath(outfile)
+
+        if same_file:
+            raise SystemExit(f"{outfile}: output file is also an input file")
+
+
 def _encode_json(infiles: list[str], outfile: str) -> None:
+    _check_outfile_not_infile(infiles, outfile)
+
     with open(1 if outfile == "-" else outfile, "wb", closefd=outfile != "-") as outfp:
         for path in infiles:
             with ExitStack() as stack:
@@ -213,6 +233,7 @@ def main() -> None:
         help="Comma separated list of tags to ignore and only return the value",
     )
     options = parser.parse_args()
+    _check_outfile_not_infile(options.infiles, options.outfile)
 
     if options.format == "json":
         if (

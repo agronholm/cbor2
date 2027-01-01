@@ -5,6 +5,13 @@ Version history
 
 This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
 
+**UNRELEASED**
+
+- Fixed the command line tool truncating an input file when the output file
+  (``-o``) pointed to the same file; it now reports an error and leaves the
+  input untouched
+  (`#402 <https://github.com/agronholm/cbor2/issues/402>`_; PR by @Bhavesh189)
+
 **6.4.0**
 
 - Dropped support for Python 3.10

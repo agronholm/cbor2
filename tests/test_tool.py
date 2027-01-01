@@ -247,3 +247,17 @@ def test_decoded_types_without_json_equivalent() -> None:
     assert json.dumps(value, cls=cbor2.tool.DefaultEncoder) == (
         r'[[1], "(1+2j)", "192.168.0.1/24", "2001:db8::1/64", "\nhi"]'
     )
+
+
+@pytest.mark.parametrize("format_args", [[], ["--format=json"]])
+def test_outfile_same_as_infile(
+    monkeypatch: MonkeyPatch, tmp_path: Path, format_args: list[str]
+) -> None:
+    path = tmp_path / "data"
+    path.write_bytes(b'{"a": 1}')
+    argv = [*format_args, "-o", str(path), str(path)]
+    monkeypatch.setattr("sys.argv", ["cbor2", *argv])
+    with pytest.raises(SystemExit, match="output file is also an input file"):
+        cbor2.tool.main()
+
+    assert path.read_bytes() == b'{"a": 1}'
