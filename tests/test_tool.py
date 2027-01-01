@@ -262,9 +262,7 @@ def test_ignore_tag_with_spaces(monkeypatch: MonkeyPatch, tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize("value", ["24a", "-1", "abc"])
-def test_ignore_tag_invalid(
-    monkeypatch: MonkeyPatch, tmp_path: Path, value: str
-) -> None:
+def test_ignore_tag_invalid(monkeypatch: MonkeyPatch, tmp_path: Path, value: str) -> None:
     argv = ["-o", str(tmp_path / "outfile"), "-i", value]
     with monkeypatch.context() as m:
         m.setattr("sys.argv", [""] + argv)
