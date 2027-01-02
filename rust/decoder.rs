@@ -319,6 +319,11 @@ struct MapKeyCache<'py> {
 
 const MAP_KEY_CACHE_SLOTS: usize = 512;
 const MAX_CACHED_KEY_LENGTH: usize = 64;
+// Bounds the exponent magnitude of a bigfloat (tag 5), and with it the number of decimal digits
+// that decoding one may materialize
+const MAX_BIGFLOAT_EXPONENT: u64 = 10_000_000;
+const LOG10_2: f64 = 0.30102999566398120;
+const LOG10_5: f64 = 0.69897000433601886;
 
 impl<'py> MapKeyCache<'py> {
     fn new() -> Self {
@@ -1272,15 +1277,50 @@ impl CBORDecoder {
         // Semantic tag 5
         let py = value.py();
         let tuple = require_tuple(value, 2)?;
-        let decimal_class = DECIMAL_TYPE.get(py)?;
-        {
-            // See decode_fraction() for why both integers are converted through str()
-            let exp = require_integer(tuple.get_item(0)?, "exponent")?;
-            let exp = decimal_class.call1((exp.str()?,))?;
-            let mantissa = require_integer(tuple.get_item(1)?, "mantissa")?;
-            let sig = decimal_class.call1((mantissa.str()?,))?;
-            let exp = PyInt::new(py, 2).pow(exp, py.None())?;
-            sig.mul(exp).map(CompleteFrame)
+        let exponent = require_integer(tuple.get_item(0)?, "exponent")?;
+        let mantissa = require_integer(tuple.get_item(1)?, "mantissa")?;
+
+        // The value is mantissa * 2**exponent (RFC 8949 section 3.4.4).  Calculate the exact
+        // result in a private decimal context, since the caller's context precision would
+        // otherwise round it.  For a negative exponent the exact result is
+        // mantissa * 5**-exponent * 10**exponent.  See decode_fraction() for why the mantissa is
+        // converted through str().
+        let exponent_value: i64 = exponent
+            .extract()
+            .map_err(|_| PyValueError::new_err("exponent is out of range"))?;
+        if exponent_value.unsigned_abs() > MAX_BIGFLOAT_EXPONENT {
+            return Err(PyValueError::new_err("exponent is out of range"));
+        }
+
+        let mantissa_bits: i64 = mantissa
+            .call_method0(intern!(py, "bit_length"))?
+            .extract()?;
+        let precision = if exponent_value >= 0 {
+            ((mantissa_bits + exponent_value) as f64 * LOG10_2) as i64 + 3
+        } else {
+            (mantissa_bits as f64 * LOG10_2 - exponent_value as f64 * LOG10_5) as i64 + 3
+        };
+        let decimal = py.import(intern!(py, "decimal"))?;
+        let context = decimal.getattr(intern!(py, "Context"))?.call1((
+            precision,
+            py.None(),
+            decimal.getattr(intern!(py, "MIN_EMIN"))?,
+            decimal.getattr(intern!(py, "MAX_EMAX"))?,
+        ))?;
+        let mantissa_decimal =
+            context.call_method1(intern!(py, "create_decimal"), (mantissa.str()?,))?;
+        let base = PyInt::new(py, if exponent_value >= 0 { 2 } else { 5 });
+        let power = context.call_method1(
+            intern!(py, "power"),
+            (base, PyInt::new(py, exponent_value.abs())),
+        )?;
+        let product = context.call_method1(intern!(py, "multiply"), (mantissa_decimal, power))?;
+        if exponent_value < 0 {
+            context
+                .call_method1(intern!(py, "scaleb"), (product, exponent_value))
+                .map(CompleteFrame)
+        } else {
+            Ok(CompleteFrame(product))
         }
     }
 
